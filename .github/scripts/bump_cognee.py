@@ -30,6 +30,8 @@ from pathlib import Path
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+import utils.transport
+import utils.session
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ADAPTER_GLOBS = ("packages/graph/*", "packages/vector/*", "packages/hybrid/*")
 CONTRACT_SUITE = REPO_ROOT / "packages/shared/contract_suite"
