@@ -11,7 +11,7 @@
   <a href="https://www.youtube.com/watch?v=1bezuvLwJmw&t=2s">Demo</a>
   .
   <a href="https://cognee.ai">Learn more</a>
-  ·
+  Â·
   <a href="https://discord.gg/NQPKmU5CCg">Join Discord</a>
   </p>
 
@@ -127,7 +127,6 @@ are contained in one package (i.e. all tasks used in one pipeline are packaged t
 | Package Name                       | Type       | Description                    |
 |------------------------------------|------------|--------------------------------|
 | cognee-community-connector-nuget    | Connector  | [NuGet v3 (.NET package registry) package metadata, deprecation notices & vulnerability advisories](packages/connector/nuget/README.md) |
-| `cognee-community-connector-onenote` | Connector | [Selected OneNote notebooks with incremental content fetching](packages/connector/onenote/README.md) |
 | `cognee-community-pipeline-codify`     | Pipeline   | Custom codify pipeline package                                        |
 | `cognee-community-retriever-code`      | Retriever  | Custom CODE retriever package                                         |
 | `cognee-community-tasks-codify`        | Task       | Custom codify tasks package                                           |
