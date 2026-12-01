@@ -109,6 +109,12 @@ poetry run python ./examples/example.py
 | `cognee-community-hybrid-adapter-falkor`     | Hybrid   | FalkorDB hybrid database adapter for cognee        |
 | `cognee-community-hybrid-adapter-neptune`    | Hybrid   | Amazon Neptune graph and Neptune Analytics hybrid adapters for cognee |
 
+## Data Source Connectors
+
+| Package Name                                | Type       | Description                                                      |
+|---------------------------------------------|------------|------------------------------------------------------------------|
+| `cognee-community-connector-google-chat`    | Connector  | Sync selected Google Chat spaces as thread documents             |
+
 ## Custom Packages
 
 ### Contentful connector
