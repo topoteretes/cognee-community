@@ -109,6 +109,17 @@ poetry run python ./examples/example.py
 | `cognee-community-hybrid-adapter-falkor`     | Hybrid   | FalkorDB hybrid database adapter for cognee        |
 | `cognee-community-hybrid-adapter-neptune`    | Hybrid   | Amazon Neptune graph and Neptune Analytics hybrid adapters for cognee |
 
+## Supported Data Source Connectors
+
+| Package | Source |
+|---------|--------|
+| `cognee-community-connector-confluence` | Confluence |
+| `cognee-community-connector-gmail` | Gmail |
+| `cognee-community-connector-google-drive` | Google Drive |
+| `cognee-community-connector-miro` | Miro |
+| `cognee-community-connector-notion` | Notion |
+| `cognee-community-connector-slack` | Slack export |
+
 ## Custom Packages
 
 ### Contentful connector
