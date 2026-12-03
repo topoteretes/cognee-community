@@ -3,42 +3,42 @@
 Ingests financial ledgers into Cognee using Document Mode:
 1. Formats transactions and line-item memos into semantic Markdown cards for LLM entity
    extraction and Knowledge Graph memory.
-2. Supports incremental sync using QuickBooks `Metadata.LastUpdatedTime` cursor.
+2. Supports incremental sync using QuickBooks `MetaData.LastUpdatedTime` cursor.
 3. Supports resilient forget-on-delete: combines CDC API and confirmed active-ID sweeps to ensure
    stale records are never left behind if CDC fails or returns incomplete results.
-4. Includes anti-corruption guardrails: if sweeps return empty or fail unexpectedly, deletion
-   tombstone emission is aborted immediately to protect existing graph state.
+4. Includes anti-corruption guardrails: if sweeps fail unexpectedly, deletion tombstone
+   emission is aborted immediately to protect existing graph state.
 5. Realm and resource isolation: uses `PIPELINE_SCOPE_ATTR` and realm-namespaced IDs to avoid
    cross-company state or cursor collision.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
-try:
-    from cognee.shared.logging_utils import get_logger
+from cognee.shared.logging_utils import get_logger
+from cognee.tasks.ingestion import dlt_utils
+from cognee.tasks.ingestion.dlt_utils import DOCUMENT_SOURCE_ATTR, PIPELINE_SCOPE_ATTR
 
-    logger = get_logger("quickbooks_connector")
-except ImportError:
-    import logging
+from .client import (
+    QuickBooksAPIError,
+    QuickBooksAuthError,
+    QuickBooksClient,
+    QuickBooksRateLimitError,
+)
 
-    logger = logging.getLogger("quickbooks_connector")
-
-try:
-    from cognee.tasks.ingestion.dlt_utils import DOCUMENT_SOURCE_ATTR, PIPELINE_SCOPE_ATTR
-except ImportError:
-    DOCUMENT_SOURCE_ATTR = "cognee_document_source"
-    PIPELINE_SCOPE_ATTR = "cognee_pipeline_scope"
-
-from .client import QuickBooksClient
+logger = get_logger("quickbooks_connector")
 
 DEFAULT_ID_PREFIX = "quickbooks"
 QUICKBOOKS_SOURCE_NAME = "quickbooks"
-INVOICES_TABLE = "quickbooks_invoices"
-BILLS_TABLE = "quickbooks_bills"
-MEMOS_TABLE = "quickbooks_memos"
+INVOICES_SUFFIX = "invoices"
+BILLS_SUFFIX = "bills"
+MEMOS_SUFFIX = "memos"
+CDC_MAX_OBJECTS = 1000
+CDC_WINDOW_EXPIRED_CODE = "3220"
 
 SUPPORTED_ENTITIES = ("Invoice", "Bill", "CreditMemo")
 
@@ -61,18 +61,19 @@ CURRENCY_SYMBOLS: dict[str, str] = {
 
 
 def _format_currency(amount: float | int | None, currency: str | None = None) -> str:
-    """Format an amount and currency for human-readable display."""
-    curr = (currency or "USD").upper().strip()
-    sym = CURRENCY_SYMBOLS.get(curr, f"{curr} ")
+    """Format an amount and optional currency for human-readable display."""
+    curr = currency.upper().strip() if currency else ""
+    sym = CURRENCY_SYMBOLS.get(curr, f"{curr} ") if curr else ""
+    suffix = f" {curr}" if curr else ""
     if amount is None:
-        return f"{sym}0.00 {curr}".strip()
+        return f"{sym}0.00{suffix}".strip()
     try:
         val = float(amount)
         if val < 0:
-            return f"-{sym}{abs(val):,.2f} {curr}".strip()
-        return f"{sym}{val:,.2f} {curr}".strip()
+            return f"-{sym}{abs(val):,.2f}{suffix}".strip()
+        return f"{sym}{val:,.2f}{suffix}".strip()
     except (ValueError, TypeError):
-        return f"{amount} {curr}".strip()
+        return f"{amount}{suffix}".strip()
 
 
 def _get_nested(obj: dict[str, Any], *keys: str, default: Any = "") -> Any:
@@ -86,16 +87,42 @@ def _get_nested(obj: dict[str, Any], *keys: str, default: Any = "") -> Any:
     return current if current is not None else default
 
 
+SANDBOX_APP_URL = "https://app.sandbox.qbo.intuit.com"
+PRODUCTION_APP_URL = "https://app.qbo.intuit.com"
+
+
+def _is_newer_timestamp(candidate: str, current: str | None) -> bool:
+    """Compare Intuit ISO-8601 timestamps chronologically across DST offsets."""
+    if current is None:
+        return True
+    try:
+        cand_dt = datetime.fromisoformat(candidate)
+        curr_dt = datetime.fromisoformat(current)
+        if cand_dt.tzinfo is None:
+            cand_dt = cand_dt.replace(tzinfo=UTC)
+        if curr_dt.tzinfo is None:
+            curr_dt = curr_dt.replace(tzinfo=UTC)
+        return cand_dt > curr_dt
+    except ValueError:
+        return candidate > current
+
+
+def _qbo_app_base(sandbox: bool = False) -> str:
+    return SANDBOX_APP_URL if sandbox else PRODUCTION_APP_URL
+
+
 def _invoice_to_card(
     invoice: dict[str, Any],
     id_prefix: str = DEFAULT_ID_PREFIX,
     include_private_notes: bool = False,
+    default_currency: str | None = None,
+    sandbox: bool = False,
 ) -> dict[str, Any]:
     """Render a QuickBooks Invoice into a semantic Markdown card."""
     raw_id = str(invoice.get("Id", ""))
     doc_num = invoice.get("DocNumber") or raw_id
     customer_name = _get_nested(invoice, "CustomerRef", "name") or "Unknown Customer"
-    currency = _get_nested(invoice, "CurrencyRef", "value") or "USD"
+    currency = _get_nested(invoice, "CurrencyRef", "value") or default_currency
     total_amt = invoice.get("TotalAmt", 0.0)
     balance = invoice.get("Balance", 0.0)
     txn_date = invoice.get("TxnDate", "")
@@ -159,7 +186,7 @@ def _invoice_to_card(
         "id": f"{id_prefix}:invoice:{raw_id}",
         "qbo_id": raw_id,
         "title": f"Invoice #{doc_num} - {customer_name}",
-        "url": f"https://app.qbo.intuit.com/app/invoice?txnId={raw_id}",
+        "url": f"{_qbo_app_base(sandbox)}/app/invoice?txnId={raw_id}",
         "content": "\n".join(lines),
         "_deleted": False,
     }
@@ -169,12 +196,14 @@ def _bill_to_card(
     bill: dict[str, Any],
     id_prefix: str = DEFAULT_ID_PREFIX,
     include_private_notes: bool = False,
+    default_currency: str | None = None,
+    sandbox: bool = False,
 ) -> dict[str, Any]:
     """Render a QuickBooks Vendor Bill into a semantic Markdown card."""
     raw_id = str(bill.get("Id", ""))
     doc_num = bill.get("DocNumber") or raw_id
     vendor_name = _get_nested(bill, "VendorRef", "name") or "Unknown Vendor"
-    currency = _get_nested(bill, "CurrencyRef", "value") or "USD"
+    currency = _get_nested(bill, "CurrencyRef", "value") or default_currency
     total_amt = bill.get("TotalAmt", 0.0)
     balance = bill.get("Balance", 0.0)
     txn_date = bill.get("TxnDate", "")
@@ -231,7 +260,7 @@ def _bill_to_card(
         "id": f"{id_prefix}:bill:{raw_id}",
         "qbo_id": raw_id,
         "title": f"Bill #{doc_num} - {vendor_name}",
-        "url": f"https://app.qbo.intuit.com/app/bill?txnId={raw_id}",
+        "url": f"{_qbo_app_base(sandbox)}/app/bill?txnId={raw_id}",
         "content": "\n".join(lines),
         "_deleted": False,
     }
@@ -241,12 +270,14 @@ def _credit_memo_to_card(
     memo: dict[str, Any],
     id_prefix: str = DEFAULT_ID_PREFIX,
     include_private_notes: bool = False,
+    default_currency: str | None = None,
+    sandbox: bool = False,
 ) -> dict[str, Any]:
     """Render a QuickBooks Credit Memo into a semantic Markdown card."""
     raw_id = str(memo.get("Id", ""))
     doc_num = memo.get("DocNumber") or raw_id
     party_name = _get_nested(memo, "CustomerRef", "name") or "Unknown Party"
-    currency = _get_nested(memo, "CurrencyRef", "value") or "USD"
+    currency = _get_nested(memo, "CurrencyRef", "value") or default_currency
     total_amt = memo.get("TotalAmt", 0.0)
     remaining_credit = memo.get("RemainingCredit", 0.0)
     txn_date = memo.get("TxnDate", "")
@@ -303,7 +334,7 @@ def _credit_memo_to_card(
         "id": f"{id_prefix}:creditmemo:{raw_id}",
         "qbo_id": raw_id,
         "title": f"Credit Memo #{doc_num} - {party_name}",
-        "url": f"https://app.qbo.intuit.com/app/creditmemo?txnId={raw_id}",
+        "url": f"{_qbo_app_base(sandbox)}/app/creditmemo?txnId={raw_id}",
         "content": "\n".join(lines),
         "_deleted": False,
     }
@@ -315,31 +346,47 @@ def quickbooks_source(
     refresh_token: str | None = None,
     access_token: str | None = None,
     realm_id: str | None = None,
-    sandbox: bool | None = None,
+    sandbox: bool = True,
     entities: list[str] | None = None,
     id_prefix: str | None = None,
-    client: Any = None,
+    client: QuickBooksClient | None = None,
     resource_name: str | None = None,
     include_private_notes: bool = False,
     full_refresh: bool = False,
-    allow_empty_sweep: bool = False,
+    check_active: Callable[[], None] | None = None,
+    default_currency: str | None = None,
+    token_provider: Callable[[], str] | None = None,
 ):
     """Return a dlt source yielding QuickBooks Online transactions for ``cognee.remember``.
 
+    Note on OAuth tokens:
+        Prefer refreshing outside the DLT resource and passing a pre-configured ``client``
+        (with ``on_token_refreshed``) or a fresh ``access_token``. When an external service
+        owns the Intuit refresh token and only issues short-lived access tokens, pass
+        ``token_provider`` so ``QuickBooksClient`` can pull a fresh token lazily and once on
+        HTTP 401 without holding client credentials.
+
     Args:
-        client_id: Intuit OAuth 2.0 Client ID (defaults to env QB_CLIENT_ID).
-        client_secret: Intuit OAuth 2.0 Client Secret (defaults to env QB_CLIENT_SECRET).
-        refresh_token: OAuth 2.0 Refresh Token (defaults to env QB_REFRESH_TOKEN).
-        access_token: Optional active bearer token (defaults to env QB_ACCESS_TOKEN).
-        realm_id: QuickBooks Online Company ID (defaults to env QB_REALM_ID).
+        client_id: Intuit OAuth 2.0 Client ID.
+        client_secret: Intuit OAuth 2.0 Client Secret.
+        refresh_token: OAuth 2.0 Refresh Token.
+        access_token: Optional active bearer token.
+        realm_id: QuickBooks Online Company ID (required unless ``client`` is supplied).
         sandbox: Use Intuit developer sandbox if True, production if False.
         entities: List of entities to sync, e.g. ["Invoice", "Bill", "CreditMemo"].
         id_prefix: Namespace prefix for document IDs (default: "quickbooks:<realm_id>").
-        client: Pre-configured QuickBooksClient instance (useful for hermetic unit testing).
-        resource_name: Unique scope name for multi-account isolation (default: derived from realm).
+        client: Pre-configured QuickBooksClient instance (useful for token persistence or testing).
+        resource_name: Unique scope and table prefix for multi-account isolation
+            (default: "quickbooks_<realm_id>").
         include_private_notes: Whether to ingest internal private notes (default: False).
+            Changing this flag across runs automatically triggers a full pass so previously
+            synced records are re-rendered to add or remove private notes.
         full_refresh: If True, bypasses watermark cursor and runs full sync & sweep reconciliation.
-        allow_empty_sweep: If True, permits empty API responses to tombstone existing records.
+        check_active: Optional host callback checked via ``dlt_utils.guarded_rows`` between items.
+        default_currency: Optional ISO currency fallback when Intuit omits ``CurrencyRef``
+            (e.g. single-currency companies without multicurrency enabled).
+        token_provider: Optional callable returning a fresh bearer access token when an
+            external service manages OAuth refresh centrally.
 
     Returns:
         dlt source tagged with document mode for Cognee entity extraction.
@@ -348,6 +395,12 @@ def quickbooks_source(
         import dlt
     except ImportError as exc:
         raise ImportError(_EXTRA_HINT) from exc
+
+    if getattr(dlt_utils, "DOCUMENT_SYNC_VERSION", 0) < 1:
+        raise RuntimeError(
+            "QuickBooks sync requires a Cognee build with table-scoped DLT document "
+            "cleanup (DOCUMENT_SYNC_VERSION >= 1). Upgrade Cognee before syncing."
+        )
 
     # Validate entities allowlist deterministically
     if entities is None:
@@ -365,18 +418,53 @@ def quickbooks_source(
             )
         sync_entities = list(dict.fromkeys(entities))
 
-    active_client = client or QuickBooksClient(
-        realm_id=realm_id,
-        client_id=client_id,
-        client_secret=client_secret,
-        refresh_token=refresh_token,
-        access_token=access_token,
-        sandbox=sandbox,
-    )
+    if client is not None:
+        active_client = client
+    else:
+        if not realm_id:
+            raise ValueError("QuickBooks realm_id (Company ID) is required.")
+        active_client = QuickBooksClient(
+            realm_id=realm_id,
+            client_id=client_id,
+            client_secret=client_secret,
+            refresh_token=refresh_token,
+            access_token=access_token,
+            sandbox=sandbox,
+            token_provider=token_provider,
+        )
 
     resolved_realm = getattr(active_client, "realm_id", None) or realm_id or "default"
+    resolved_sandbox = bool(getattr(active_client, "sandbox", False))
     effective_prefix = id_prefix or f"{DEFAULT_ID_PREFIX}:{resolved_realm}"
     scope_name = resource_name or f"quickbooks_{resolved_realm}"
+    table_prefix = (
+        re.sub(r"[^a-zA-Z0-9_]+", "_", scope_name).strip("_").lower() or DEFAULT_ID_PREFIX
+    )
+    sync_stats: dict[str, int] = {
+        "scanned": 0,
+        "skipped": 0,
+        "failed": 0,
+        "failed_auth": 0,
+        "failed_rate_limit": 0,
+        "deleted": 0,
+    }
+    source_rows_yielded = 0
+    auth_expired = False
+
+    def _save_partial_state(
+        state: dict[str, Any],
+        known_ids: set[str],
+        current_sync_ids: set[str],
+        newest_updated: str | None,
+        *,
+        mark_private_notes: bool,
+    ) -> None:
+        known_ids.update(current_sync_ids)
+        state["known_ids"] = sorted(known_ids)
+        if newest_updated:
+            state["last_updated_time"] = newest_updated
+        if mark_private_notes:
+            state["include_private_notes"] = bool(include_private_notes)
 
     def _sync_resource(
         entity_name: str,
@@ -397,128 +485,240 @@ def quickbooks_source(
             },
         )
         def resource_func() -> Iterator[dict[str, Any]]:
-            state = dlt.current.resource_state()
-            last_updated = None if full_refresh else state.get("last_updated_time")
-            known_ids = set(state.get("known_ids", []))
-
-            current_sync_ids: set[str] = set()
-            newest_updated = last_updated
-            records_fetched = 0
-
-            try:
-                for item in active_client.fetch_all(entity_name, last_updated_time=last_updated):
-                    card = to_card_fn(
-                        item,
-                        id_prefix=effective_prefix,
-                        include_private_notes=include_private_notes,
-                    )
-                    raw_id = str(item.get("Id", ""))
-                    current_sync_ids.add(raw_id)
-                    records_fetched += 1
-
-                    meta = item.get("MetaData") or {}
-                    last_mod = meta.get("LastUpdatedTime")
-                    if last_mod and (newest_updated is None or last_mod > newest_updated):
-                        newest_updated = last_mod
-
-                    yield card
-
-                # ── Deletion reconciliation ─────────────────────────────────
-                # Two-tier reconciliation:
-                # 1. Primary: Attempt CDC query when cursor is present
-                cdc_succeeded = False
-                cdc_deleted_ids: set[str] = set()
-
-                if last_updated:
-                    try:
-                        cdc_records = active_client.fetch_cdc(
-                            [entity_name], changed_since=last_updated
-                        )
-                        for cdc_item in cdc_records:
-                            if cdc_item.get("status") == "Deleted":
-                                del_id = str(cdc_item.get("Id", ""))
-                                cdc_deleted_ids.add(del_id)
-                                yield {
-                                    "id": f"{effective_prefix}:{entity_name.lower()}:{del_id}",
-                                    "_deleted": True,
-                                }
-                        known_ids.difference_update(cdc_deleted_ids)
-                        cdc_succeeded = True
-                    except Exception as cdc_exc:
-                        logger.warning(
-                            "QuickBooks CDC query failed, falling back to active ID sweep: %s",
-                            cdc_exc,
-                        )
-                        cdc_succeeded = False
-
-                # 2. Fallback sweep: If no cursor (full backfill/refresh) OR CDC failed/unreliable
-                if not last_updated or not cdc_succeeded:
-                    # Query confirmed active IDs for this entity
-                    if hasattr(active_client, "fetch_active_ids"):
-                        active_ids = active_client.fetch_active_ids(entity_name)
-                    elif not last_updated:
-                        # Full backfill / refresh: current_sync_ids contains full corpus
-                        active_ids = current_sync_ids
-                    else:
-                        # Incremental run without fetch_active_ids: current_sync_ids is delta only.
-                        # Fail closed: skip deletion reconciliation to prevent false tombstones.
-                        logger.warning(
-                            "QuickBooks %s: Client lacks fetch_active_ids and CDC was unavailable "
-                            "during incremental sync. Skipping deletion reconciliation to prevent "
-                            "false tombstones for unchanged records.",
-                            entity_name,
-                        )
-                        known_ids.update(current_sync_ids)
-                        state["known_ids"] = sorted(known_ids)
-                        if newest_updated:
-                            state["last_updated_time"] = newest_updated
-                        return
-
-                    # Anti-corruption safeguard: abort if 0 records returned while known
-                    if len(active_ids) == 0 and known_ids and not allow_empty_sweep:
-                        logger.warning(
-                            "QuickBooks %s sweep returned 0 records but %d were known. "
-                            "Aborting deletion reconciliation to prevent accidental graph wipe.",
-                            entity_name,
-                            len(known_ids),
-                        )
-                        return
-
-                    deleted_ids = known_ids - active_ids
-                    for d_id in sorted(deleted_ids):
-                        yield {
-                            "id": f"{effective_prefix}:{entity_name.lower()}:{d_id}",
-                            "_deleted": True,
-                        }
-                    state["known_ids"] = sorted(active_ids)
-                else:
-                    # Incremental CDC path succeeded: accumulate newly seen IDs
-                    known_ids.update(current_sync_ids)
-                    state["known_ids"] = sorted(known_ids)
-
-                if newest_updated:
-                    state["last_updated_time"] = newest_updated
-
-                logger.info(
-                    "QuickBooks %s: synced %d record(s), cursor advanced to %s",
-                    entity_name,
-                    records_fetched,
-                    newest_updated,
+            def _iter_rows() -> Iterator[dict[str, Any]]:
+                state = dlt.current.resource_state()
+                prev_private_notes = state.get("include_private_notes")
+                notes_flag_changed = prev_private_notes is not None and bool(
+                    prev_private_notes
+                ) != bool(include_private_notes)
+                last_updated = (
+                    None if (full_refresh or notes_flag_changed) else state.get("last_updated_time")
                 )
+                known_ids = set(state.get("known_ids", []))
 
-            except Exception as exc:
-                logger.error("QuickBooks %s sync failed: %s. Aborting.", entity_name, exc)
-                raise
+                current_sync_ids: set[str] = set()
+                newest_updated = last_updated
+                records_fetched = 0
+
+                def _handle_interrupted_sync(
+                    exc: QuickBooksRateLimitError | QuickBooksAuthError,
+                    stage: str,
+                    *,
+                    mark_private_notes: bool,
+                ) -> None:
+                    nonlocal auth_expired
+                    if isinstance(exc, QuickBooksRateLimitError):
+                        sync_stats["failed_rate_limit"] += 1
+                        _save_partial_state(
+                            state,
+                            known_ids,
+                            current_sync_ids,
+                            newest_updated,
+                            mark_private_notes=mark_private_notes,
+                        )
+                        logger.warning(
+                            "QuickBooks %s hit rate limit during %s (%s); saved partial "
+                            "progress (%d record(s), cursor=%s), deferring remainder to next sync.",
+                            entity_name,
+                            stage,
+                            exc,
+                            records_fetched,
+                            newest_updated,
+                        )
+                        return
+
+                    sync_stats["failed"] += 1
+                    sync_stats["failed_auth"] += 1
+                    # Preserve already-yielded rows & cursor so a finite access_token expiring
+                    # mid-sync resumes cleanly next run; fail loudly only when no work completed.
+                    if records_fetched == 0 and source_rows_yielded == 0 and not auth_expired:
+                        raise exc
+                    auth_expired = True
+                    if records_fetched > 0 or last_updated is not None:
+                        _save_partial_state(
+                            state,
+                            known_ids,
+                            current_sync_ids,
+                            newest_updated,
+                            mark_private_notes=mark_private_notes,
+                        )
+                    logger.warning(
+                        "QuickBooks %s access token expired during %s (%s); saved partial "
+                        "progress (%d record(s), cursor=%s) for next sync.",
+                        entity_name,
+                        stage,
+                        exc,
+                        records_fetched,
+                        newest_updated,
+                    )
+
+                try:
+                    if auth_expired:
+                        sync_stats["failed"] += 1
+                        sync_stats["failed_auth"] += 1
+                        logger.warning(
+                            "QuickBooks %s skipped: access token expired earlier in this sync.",
+                            entity_name,
+                        )
+                        return
+
+                    nonlocal source_rows_yielded
+                    try:
+                        for item in active_client.fetch_all(
+                            entity_name, last_updated_time=last_updated
+                        ):
+                            sync_stats["scanned"] += 1
+                            raw_id = str(item.get("Id") or "").strip()
+                            if not raw_id:
+                                sync_stats["skipped"] += 1
+                                logger.warning(
+                                    "QuickBooks %s: skipping record missing Id field.",
+                                    entity_name,
+                                )
+                                continue
+                            card = to_card_fn(
+                                item,
+                                id_prefix=effective_prefix,
+                                include_private_notes=include_private_notes,
+                                default_currency=default_currency,
+                                sandbox=resolved_sandbox,
+                            )
+                            current_sync_ids.add(raw_id)
+                            records_fetched += 1
+                            source_rows_yielded += 1
+
+                            meta = item.get("MetaData") or {}
+                            last_mod = meta.get("LastUpdatedTime")
+                            if last_mod and _is_newer_timestamp(last_mod, newest_updated):
+                                newest_updated = last_mod
+
+                            yield card
+                    except (QuickBooksRateLimitError, QuickBooksAuthError) as exc:
+                        _handle_interrupted_sync(
+                            exc,
+                            "fetch",
+                            mark_private_notes=records_fetched > 0,
+                        )
+                        return
+
+                    # ── Deletion reconciliation ─────────────────────────────────
+                    # Two-tier reconciliation:
+                    # 1. Primary: Attempt CDC query when cursor is present
+                    cdc_succeeded = False
+                    cdc_deleted_ids: set[str] = set()
+
+                    if last_updated:
+                        try:
+                            cdc_records = active_client.fetch_cdc(
+                                [entity_name], changed_since=last_updated
+                            )
+                            if len(cdc_records) >= CDC_MAX_OBJECTS:
+                                logger.warning(
+                                    "QuickBooks %s CDC returned %d object(s) (Intuit's %d cap; "
+                                    "response may be truncated). Falling back to active ID sweep.",
+                                    entity_name,
+                                    len(cdc_records),
+                                    CDC_MAX_OBJECTS,
+                                )
+                                cdc_succeeded = False
+                            else:
+                                for cdc_item in cdc_records:
+                                    item_type = cdc_item.get("_entity_type")
+                                    if item_type and item_type.lower() != entity_name.lower():
+                                        continue
+                                    cdc_status = cdc_item.get("status") or cdc_item.get("Status")
+                                    if cdc_status == "Deleted":
+                                        del_id = str(cdc_item.get("Id") or "").strip()
+                                        if not del_id:
+                                            continue
+                                        cdc_deleted_ids.add(del_id)
+                                        if del_id in known_ids:
+                                            sync_stats["deleted"] += 1
+                                        doc_id = (
+                                            f"{effective_prefix}:{entity_name.lower()}:{del_id}"
+                                        )
+                                        yield {
+                                            "id": doc_id,
+                                            "_deleted": True,
+                                        }
+                                cdc_succeeded = True
+                        except (QuickBooksRateLimitError, QuickBooksAuthError) as exc:
+                            _handle_interrupted_sync(exc, "CDC", mark_private_notes=True)
+                            return
+                        except QuickBooksAPIError as cdc_exc:
+                            if cdc_exc.fault_code != CDC_WINDOW_EXPIRED_CODE:
+                                raise
+                            logger.warning(
+                                "QuickBooks CDC window exceeded 30 days (fault %s); falling back "
+                                "to active ID sweep.",
+                                cdc_exc.fault_code,
+                            )
+                            cdc_succeeded = False
+
+                    # 2. Deletion sweep: Full walk already fetched all active IDs; incremental
+                    # fallback after 30-day CDC expiry or 1000-object cap uses fetch_active_ids.
+                    if not last_updated:
+                        active_ids = current_sync_ids
+                    elif not cdc_succeeded:
+                        try:
+                            active_ids = active_client.fetch_active_ids(entity_name)
+                        except (QuickBooksRateLimitError, QuickBooksAuthError) as exc:
+                            _handle_interrupted_sync(
+                                exc,
+                                "active ID sweep",
+                                mark_private_notes=True,
+                            )
+                            return
+
+                    if not last_updated or not cdc_succeeded:
+                        deleted_ids = known_ids - active_ids
+                        sync_stats["deleted"] += len(deleted_ids)
+                        for d_id in sorted(deleted_ids):
+                            yield {
+                                "id": f"{effective_prefix}:{entity_name.lower()}:{d_id}",
+                                "_deleted": True,
+                            }
+                        state["known_ids"] = sorted(active_ids)
+                    else:
+                        # Incremental CDC path succeeded: add newly seen IDs, then remove deleted
+                        known_ids.update(current_sync_ids)
+                        known_ids.difference_update(cdc_deleted_ids)
+                        state["known_ids"] = sorted(known_ids)
+
+                    if newest_updated:
+                        state["last_updated_time"] = newest_updated
+                    state["include_private_notes"] = bool(include_private_notes)
+
+                    logger.info(
+                        "QuickBooks %s: synced %d record(s), cursor advanced to %s",
+                        entity_name,
+                        records_fetched,
+                        newest_updated,
+                    )
+
+                except Exception as exc:
+                    logger.error("QuickBooks %s sync failed: %s. Aborting.", entity_name, exc)
+                    raise
+
+            rows = _iter_rows()
+            if check_active is not None:
+                yield from dlt_utils.guarded_rows(rows, check_active)
+            else:
+                yield from rows
 
         return resource_func
 
     resources = []
     if "Invoice" in sync_entities:
-        resources.append(_sync_resource("Invoice", INVOICES_TABLE, _invoice_to_card))
+        resources.append(
+            _sync_resource("Invoice", f"{table_prefix}_{INVOICES_SUFFIX}", _invoice_to_card)
+        )
     if "Bill" in sync_entities:
-        resources.append(_sync_resource("Bill", BILLS_TABLE, _bill_to_card))
+        resources.append(_sync_resource("Bill", f"{table_prefix}_{BILLS_SUFFIX}", _bill_to_card))
     if "CreditMemo" in sync_entities:
-        resources.append(_sync_resource("CreditMemo", MEMOS_TABLE, _credit_memo_to_card))
+        resources.append(
+            _sync_resource("CreditMemo", f"{table_prefix}_{MEMOS_SUFFIX}", _credit_memo_to_card)
+        )
 
     @dlt.source(name=QUICKBOOKS_SOURCE_NAME)
     def _quickbooks():
@@ -529,4 +729,5 @@ def quickbooks_source(
     setattr(source, DOCUMENT_SOURCE_ATTR, QUICKBOOKS_SOURCE_NAME)
     # Scope pipeline state per realm / resource_name
     setattr(source, PIPELINE_SCOPE_ATTR, scope_name)
+    source.cognee_sync_stats = sync_stats
     return source

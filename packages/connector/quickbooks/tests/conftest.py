@@ -148,6 +148,9 @@ class FakeQuickBooksClient:
         cdc_records=None,
         realm_id="12345",
         cdc_error: Exception | None = None,
+        active_ids_error: Exception | None = None,
+        rate_limit_after: int | None = None,
+        auth_error_after: int | None = None,
     ):
         self.invoices = list(invoices or [])
         self.bills = list(bills or [])
@@ -155,7 +158,13 @@ class FakeQuickBooksClient:
         self.cdc_records = list(cdc_records or [])
         self.realm_id = realm_id
         self.cdc_error = cdc_error
+        self.active_ids_error = active_ids_error
+        self.rate_limit_after = rate_limit_after
+        self.auth_error_after = auth_error_after
         self.query_history: list[str] = []
+        self.fetch_calls: list[tuple[str, str | None]] = []
+        self.active_id_calls: list[str] = []
+        self.fetched_ids: list[str] = []
 
     def fetch_all(
         self,
@@ -163,12 +172,21 @@ class FakeQuickBooksClient:
         last_updated_time: str | None = None,
         page_size: int = 100,
     ):
+        from cognee_community_connector_quickbooks.client import (
+            QuickBooksAuthError,
+            QuickBooksRateLimitError,
+        )
+
+        self.fetch_calls.append((entity_name, last_updated_time))
         items_map = {
             "Invoice": self.invoices,
             "Bill": self.bills,
             "CreditMemo": self.credit_memos,
         }
-        items = items_map.get(entity_name, [])
+        items = sorted(
+            items_map.get(entity_name, []),
+            key=lambda item: (item.get("MetaData") or {}).get("LastUpdatedTime", ""),
+        )
 
         filtered = []
         for item in items:
@@ -180,9 +198,18 @@ class FakeQuickBooksClient:
             else:
                 filtered.append(item)
 
-        yield from filtered
+        for idx, item in enumerate(filtered):
+            if self.rate_limit_after is not None and idx >= self.rate_limit_after:
+                raise QuickBooksRateLimitError("Rate limit hit (429)", retry_after=30.0)
+            if self.auth_error_after is not None and idx >= self.auth_error_after:
+                raise QuickBooksAuthError("QuickBooks authentication failed (401)")
+            self.fetched_ids.append(str(item.get("Id", "")))
+            yield item
 
-    def fetch_active_ids(self, entity_name: str, page_size: int = 500) -> set[str]:
+    def fetch_active_ids(self, entity_name: str, page_size: int = 1000) -> set[str]:
+        self.active_id_calls.append(entity_name)
+        if self.active_ids_error:
+            raise self.active_ids_error
         items_map = {
             "Invoice": self.invoices,
             "Bill": self.bills,

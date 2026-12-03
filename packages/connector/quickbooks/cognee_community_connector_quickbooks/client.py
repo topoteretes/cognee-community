@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import math
-import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -16,31 +15,64 @@ SANDBOX_BASE_URL = "https://sandbox-quickbooks.api.intuit.com"
 PRODUCTION_BASE_URL = "https://quickbooks.api.intuit.com"
 TOKEN_ENDPOINT = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
 
-DEFAULT_MAX_RETRIES = 4
+DEFAULT_MAX_RETRIES = 3
 DEFAULT_BACKOFF_FACTOR = 1.5
 
 
-def _retry_after(headers: Any, attempt: int) -> float:
-    """Extract and validate Retry-After header delay in seconds.
+def _validate_bearer_token(value: str, label: str = "access token") -> str:
+    """Validate and strip bearer token without echoing secret material in errors."""
+    token = value.strip() if isinstance(value, str) else ""
+    if (
+        not token
+        or not token.isascii()
+        or not token.isprintable()
+        or any(ch.isspace() for ch in token)
+    ):
+        raise QuickBooksAuthError(f"The QuickBooks {label} is empty or has an invalid format.")
+    return token
 
-    Falls back to exponential backoff if the header is missing, non-numeric,
-    negative, NaN, or infinite.
-    """
-    default_delay = float(DEFAULT_BACKOFF_FACTOR**attempt)
+
+def _parse_retry_after(headers: Any) -> float | None:
+    """Extract Retry-After header delay in seconds if valid and finite, else None."""
     if not headers or not hasattr(headers, "get"):
-        return default_delay
+        return None
 
     header_val = headers.get("Retry-After") or headers.get("retry-after")
     if header_val is None:
-        return default_delay
+        return None
 
     try:
         val = float(header_val)
         if math.isnan(val) or math.isinf(val) or val <= 0:
-            return default_delay
+            return None
         return val
     except (TypeError, ValueError):
-        return default_delay
+        return None
+
+
+def _extract_fault_code(resp: Any) -> str | None:
+    """Extract Intuit Fault error code or OAuth error key without exposing response body."""
+    try:
+        payload = resp.json()
+    except Exception:
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+
+    fault = payload.get("Fault")
+    if isinstance(fault, dict):
+        errors = fault.get("Error")
+        if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+            code = errors[0].get("code")
+            if code is not None:
+                return str(code)
+
+    oauth_err = payload.get("error")
+    if oauth_err is not None:
+        return str(oauth_err)
+
+    return None
 
 
 class QuickBooksError(Exception):
@@ -52,7 +84,11 @@ class QuickBooksAuthError(QuickBooksError):
 
 
 class QuickBooksRateLimitError(QuickBooksError):
-    """Raised when QuickBooks API rate limit (429) is exceeded after maximum retries."""
+    """Raised when QuickBooks API returns HTTP 429 rate limit."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class QuickBooksAPIError(QuickBooksError):
@@ -62,11 +98,11 @@ class QuickBooksAPIError(QuickBooksError):
         self,
         message: str,
         status_code: int | None = None,
-        response_body: str | None = None,
+        fault_code: str | None = None,
     ):
         super().__init__(message)
         self.status_code = status_code
-        self.response_body = response_body
+        self.fault_code = fault_code
 
 
 class QuickBooksClient:
@@ -74,29 +110,27 @@ class QuickBooksClient:
 
     def __init__(
         self,
-        realm_id: str | None = None,
+        realm_id: str,
         client_id: str | None = None,
         client_secret: str | None = None,
         refresh_token: str | None = None,
         access_token: str | None = None,
-        sandbox: bool | None = None,
+        sandbox: bool = True,
         session: requests.Session | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         on_token_refreshed: Callable[[str, str], None] | None = None,
+        token_provider: Callable[[], str] | None = None,
     ):
-        self.realm_id = realm_id or os.environ.get("QB_REALM_ID")
-        self.client_id = client_id or os.environ.get("QB_CLIENT_ID")
-        self.client_secret = client_secret or os.environ.get("QB_CLIENT_SECRET")
-        self.refresh_token = refresh_token or os.environ.get("QB_REFRESH_TOKEN")
-        self.access_token = access_token or os.environ.get("QB_ACCESS_TOKEN")
+        self.realm_id = realm_id
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.refresh_token = refresh_token
+        self.access_token = (
+            _validate_bearer_token(access_token) if access_token is not None else None
+        )
         self.on_token_refreshed = on_token_refreshed
-
-        if sandbox is None:
-            env_sb = os.environ.get("QB_SANDBOX")
-            self.sandbox = env_sb.lower() in ("true", "1", "yes") if env_sb else True
-        else:
-            self.sandbox = bool(sandbox)
-
+        self.token_provider = token_provider
+        self.sandbox = bool(sandbox)
         self.max_retries = max_retries
 
         if not self.realm_id:
@@ -134,9 +168,18 @@ class QuickBooksClient:
             raise QuickBooksAuthError(f"Token refresh request failed: {exc}") from exc
 
         if resp.status_code != 200:
-            raise QuickBooksAuthError(f"OAuth refresh failed ({resp.status_code}): {resp.text}")
+            fault_code = _extract_fault_code(resp)
+            suffix = f" (error {fault_code})" if fault_code else ""
+            raise QuickBooksAuthError(f"OAuth refresh failed ({resp.status_code}){suffix}")
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise QuickBooksAuthError("Invalid JSON response during OAuth refresh.") from exc
+
+        if not isinstance(data, dict):
+            raise QuickBooksAuthError("Unexpected OAuth token refresh payload format.")
+
         new_access = data.get("access_token")
         new_refresh = data.get("refresh_token")
 
@@ -145,23 +188,35 @@ class QuickBooksClient:
                 "QuickBooks did not return access_token in token refresh response."
             )
 
-        self.access_token = new_access
+        self.access_token = _validate_bearer_token(new_access)
         if new_refresh:
             self.refresh_token = new_refresh
 
         if self.on_token_refreshed:
-            with contextlib.suppress(Exception):
-                self.on_token_refreshed(self.access_token, self.refresh_token or "")
+            self.on_token_refreshed(self.access_token, self.refresh_token or "")
 
         return self.access_token
 
+    def _acquire_token_from_provider(self) -> str:
+        """Fetch a fresh short-lived access token from an external token-owning service."""
+        if self.token_provider is None:
+            raise QuickBooksAuthError("No token_provider configured.")
+        token = self.token_provider()
+        if not isinstance(token, str) or not token.strip():
+            raise QuickBooksAuthError("token_provider returned an empty access token.")
+        self.access_token = _validate_bearer_token(token, label="provided access token")
+        return self.access_token
+
     def _get_auth_headers(self) -> dict[str, str]:
-        if not self.access_token and self.refresh_token:
-            self.refresh_access_token()
+        if not self.access_token:
+            if self.token_provider is not None:
+                self._acquire_token_from_provider()
+            elif self.refresh_token:
+                self.refresh_access_token()
 
         if not self.access_token:
             raise QuickBooksAuthError(
-                "No access token available. Provide access_token or refresh_token."
+                "No access token available. Provide access_token, token_provider, or refresh_token."
             )
 
         return {
@@ -205,9 +260,19 @@ class QuickBooksClient:
                 continue
 
             # Automatic token re-authentication on 401
-            if resp.status_code == 401 and not retried_auth and self.refresh_token:
-                try:
-                    self.refresh_access_token()
+            if resp.status_code == 401:
+                refresh_fn = (
+                    self._acquire_token_from_provider
+                    if self.token_provider is not None
+                    else (self.refresh_access_token if self.refresh_token else None)
+                )
+                if not retried_auth and refresh_fn is not None:
+                    try:
+                        refresh_fn()
+                    except Exception as refresh_exc:
+                        raise QuickBooksAuthError(
+                            f"Authentication failed on 401 retry: {refresh_exc}"
+                        ) from refresh_exc
                     return self.request(
                         method=method,
                         path_or_url=path_or_url,
@@ -216,38 +281,55 @@ class QuickBooksClient:
                         json=json,
                         retried_auth=True,
                     )
-                except Exception as refresh_exc:
-                    raise QuickBooksAuthError(
-                        f"Authentication failed on 401 retry: {refresh_exc}"
-                    ) from refresh_exc
+                fault_code = _extract_fault_code(resp)
+                suffix = f" (fault code {fault_code})" if fault_code else ""
+                raise QuickBooksAuthError(f"QuickBooks authentication failed (401){suffix}")
 
-            # Rate limit backoff
+            # Stop immediately on 429 so we never sleep inside Cognee's DLT staging lock
             if resp.status_code == 429:
-                if attempt == self.max_retries:
-                    raise QuickBooksRateLimitError("QuickBooks API rate limit exceeded.")
-                delay = _retry_after(resp.headers, attempt)
-                time.sleep(delay)
-                continue
+                retry_after = _parse_retry_after(resp.headers)
+                raise QuickBooksRateLimitError(
+                    "QuickBooks API rate limit (429) reached.",
+                    retry_after=retry_after,
+                )
 
             # Server error retry
             if resp.status_code in (500, 502, 503, 504):
                 if attempt == self.max_retries:
+                    fault_code = _extract_fault_code(resp)
+                    suffix = f" (fault code {fault_code})" if fault_code else ""
                     raise QuickBooksAPIError(
-                        f"QuickBooks server error {resp.status_code}: {resp.text}",
+                        f"QuickBooks server error {resp.status_code}{suffix}",
                         status_code=resp.status_code,
-                        response_body=resp.text,
+                        fault_code=fault_code,
                     )
                 time.sleep(DEFAULT_BACKOFF_FACTOR**attempt)
                 continue
 
             if not (200 <= resp.status_code < 300):
+                fault_code = _extract_fault_code(resp)
+                suffix = f" (fault code {fault_code})" if fault_code else ""
                 raise QuickBooksAPIError(
-                    f"QuickBooks API returned error {resp.status_code}: {resp.text}",
+                    f"QuickBooks API returned error {resp.status_code}{suffix}",
                     status_code=resp.status_code,
-                    response_body=resp.text,
+                    fault_code=fault_code,
                 )
 
-            return resp.json()
+            if not getattr(resp, "content", None) and not getattr(resp, "text", None):
+                return {}
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise QuickBooksAPIError(
+                    f"QuickBooks API returned invalid JSON (HTTP {resp.status_code}).",
+                    status_code=resp.status_code,
+                ) from exc
+            if not isinstance(payload, dict):
+                raise QuickBooksAPIError(
+                    f"QuickBooks API returned unexpected payload type (HTTP {resp.status_code}).",
+                    status_code=resp.status_code,
+                )
+            return payload
 
         raise QuickBooksAPIError("Max retries exceeded.")
 
@@ -264,69 +346,83 @@ class QuickBooksClient:
                 return val
         return []
 
-    def fetch_all(
+    def _paginate_keyset(
         self,
         entity_name: str,
         last_updated_time: str | None = None,
-        page_size: int = 100,
+        page_size: int = 1000,
     ) -> Iterator[dict[str, Any]]:
-        """Paginate through all entities, optionally filtering by LastUpdatedTime."""
+        """Paginate through entities using QBO SQL keyset paging on MetaData.LastUpdatedTime."""
+        if last_updated_time and not re.fullmatch(r"[0-9T:\-.+Z]+", last_updated_time):
+            raise ValueError(f"Invalid last_updated_time cursor format: {last_updated_time!r}")
+
         clamped_page_size = min(max(page_size, 1), 1000)
-        start_position = 1
+        cursor = last_updated_time
+        same_ts_offset = 1
+        seen_ids: set[str] = set()
 
         while True:
-            if last_updated_time:
-                # Query syntax: Metadata.LastUpdatedTime >= 'YYYY-MM-DDTHH:MM:SSZ'
-                # Standard Intuit QBO syntax: ORDER BY with space
+            pos_clause = f"STARTPOSITION {same_ts_offset} " if same_ts_offset > 1 else ""
+            if cursor:
                 q = (
                     f"SELECT * FROM {entity_name} "
-                    f"WHERE Metadata.LastUpdatedTime >= '{last_updated_time}' "
-                    f"ORDER BY Metadata.LastUpdatedTime "
-                    f"STARTPOSITION {start_position} MAXRESULTS {clamped_page_size}"
+                    f"WHERE MetaData.LastUpdatedTime >= '{cursor}' "
+                    f"ORDERBY MetaData.LastUpdatedTime "
+                    f"{pos_clause}MAXRESULTS {clamped_page_size}"
                 )
             else:
                 q = (
                     f"SELECT * FROM {entity_name} "
-                    f"ORDER BY Id "
-                    f"STARTPOSITION {start_position} MAXRESULTS {clamped_page_size}"
+                    f"ORDERBY MetaData.LastUpdatedTime "
+                    f"{pos_clause}MAXRESULTS {clamped_page_size}"
                 )
 
             items = self.query(q)
             if not items:
                 break
 
-            yield from items
-
-            if len(items) < clamped_page_size:
-                break
-
-            start_position += len(items)
-
-    def fetch_active_ids(self, entity_name: str, page_size: int = 500) -> set[str]:
-        """Fetch all currently active entity IDs via lightweight ID projection queries."""
-        clamped_page_size = min(max(page_size, 1), 1000)
-        active_ids: set[str] = set()
-        start_position = 1
-
-        while True:
-            q = (
-                f"SELECT Id FROM {entity_name} "
-                f"ORDER BY Id "
-                f"STARTPOSITION {start_position} MAXRESULTS {clamped_page_size}"
-            )
-            items = self.query(q)
-            if not items:
-                break
-
+            yielded_new = False
             for item in items:
-                if "Id" in item:
-                    active_ids.add(str(item["Id"]))
+                item_id = str(item.get("Id") or "").strip()
+                if item_id:
+                    if item_id in seen_ids:
+                        continue
+                    seen_ids.add(item_id)
+                yielded_new = True
+                yield item
 
             if len(items) < clamped_page_size:
                 break
 
-            start_position += len(items)
+            last_ts = (items[-1].get("MetaData") or {}).get("LastUpdatedTime")
+            if last_ts and last_ts != cursor:
+                cursor = last_ts
+                same_ts_offset = 1
+            else:
+                if not yielded_new and same_ts_offset > 1:
+                    break
+                same_ts_offset += len(items)
 
+    def fetch_all(
+        self,
+        entity_name: str,
+        last_updated_time: str | None = None,
+        page_size: int = 1000,
+    ) -> Iterator[dict[str, Any]]:
+        """Paginate through entities using keyset paging on MetaData.LastUpdatedTime."""
+        yield from self._paginate_keyset(
+            entity_name=entity_name,
+            last_updated_time=last_updated_time,
+            page_size=page_size,
+        )
+
+    def fetch_active_ids(self, entity_name: str, page_size: int = 1000) -> set[str]:
+        """Fetch all currently active entity IDs via MetaData.LastUpdatedTime keyset paging."""
+        active_ids: set[str] = set()
+        for item in self._paginate_keyset(entity_name=entity_name, page_size=page_size):
+            raw_id = item.get("Id")
+            if raw_id is not None and str(raw_id).strip():
+                active_ids.add(str(raw_id).strip())
         return active_ids
 
     def fetch_cdc(self, entities: list[str], changed_since: str) -> list[dict[str, Any]]:
@@ -339,28 +435,29 @@ class QuickBooksClient:
         data = self.request(
             "GET", "cdc", params={"entities": entities_param, "changedSince": changed_since}
         )
-        cdc_response = data.get("CDCResponse", [])
+        cdc_response = data.get("CDCResponse") or []
 
         records: list[dict[str, Any]] = []
         for container in cdc_response:
+            if not isinstance(container, dict):
+                continue
             fault = container.get("Fault")
             if fault:
                 errors = fault.get("Error") or []
                 err_item = errors[0] if isinstance(errors, list) and errors else {}
-                code = err_item.get("code", "")
-                msg = err_item.get("Message", "QuickBooks CDC fault")
-                detail = err_item.get("Detail", "")
-                err_text = f"QuickBooks CDC fault ({code}): {msg}"
-                if detail:
-                    err_text += f" - {detail}"
-                raise QuickBooksAPIError(err_text, response_body=str(fault))
+                code = str(err_item.get("code") or "")
+                err_text = f"QuickBooks CDC fault (code {code})" if code else "QuickBooks CDC fault"
+                raise QuickBooksAPIError(err_text, fault_code=code or None)
 
-            query_response = container.get("QueryResponse", [])
+            query_response = container.get("QueryResponse") or []
             for qr in query_response:
+                if not isinstance(qr, dict):
+                    continue
                 for key, val in qr.items():
                     if isinstance(val, list):
                         for item in val:
-                            item["_entity_type"] = key
-                            records.append(item)
+                            if isinstance(item, dict):
+                                item["_entity_type"] = key
+                                records.append(item)
 
         return records
