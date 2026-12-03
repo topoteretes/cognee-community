@@ -266,10 +266,12 @@ def test_cdc_failure_fallback_to_active_sweep_two_runs(sample_invoice, tmp_path)
     ):
         assert len(cur.fetchall()) == 2
 
-    # Run 2: Invoice 101 deleted (102 active), and CDC raises 30-day window fault (3220)
+    # Run 2: Invoice 101 deleted (102 active), and CDC raises 30-day Unsupported Operation (500)
     fake_client.invoices = [inv2]
     fake_client.cdc_error = QuickBooksAPIError(
-        "QuickBooks CDC fault (code 3220)", fault_code="3220"
+        "QuickBooks CDC fault (code 500)",
+        fault_code="500",
+        cdc_window_expired=True,
     )
 
     pipeline.run(quickbooks_source(client=fake_client, entities=["Invoice"]))
@@ -285,7 +287,7 @@ def test_cdc_failure_fallback_to_active_sweep_two_runs(sample_invoice, tmp_path)
         assert rows[0][0] == "quickbooks:company_fallback:invoice:102"
 
 
-def test_cdc_non_3220_error_raises_instead_of_sweeping(sample_invoice, tmp_path):
+def test_cdc_non_window_error_raises_instead_of_sweeping(sample_invoice, tmp_path):
     """Verify 403/401/unexpected errors on /cdc raise rather than masking into a full sweep."""
     fake_client = FakeQuickBooksClient(
         invoices=[sample_invoice],
@@ -331,7 +333,11 @@ def test_deleting_last_record_purges_it_via_active_sweep(sample_invoice, tmp_pat
 
     # Run 2: Active sweep query raises an API error -> record preserved
     fake_client.invoices = []
-    fake_client.cdc_error = QuickBooksAPIError("CDC fault (3220)", fault_code="3220")
+    fake_client.cdc_error = QuickBooksAPIError(
+        "CDC fault (500)",
+        fault_code="500",
+        cdc_window_expired=True,
+    )
     fake_client.active_ids_error = QuickBooksAPIError("QBO server error 503", status_code=503)
     with pytest.raises(Exception, match="QBO server error 503"):
         pipeline.run(quickbooks_source(client=fake_client, entities=["Invoice"]))
@@ -609,17 +615,21 @@ def test_client_does_not_read_process_env(monkeypatch):
 
 
 def test_cdc_fault_raises_quickbooks_api_error(monkeypatch):
-    """Verify Intuit CDC Fault response raises QuickBooksAPIError."""
+    """Verify Intuit CDC Fault response raises QuickBooksAPIError with accurate expiry flag."""
     client = QuickBooksClient(realm_id="12345", access_token="tok")
 
-    fault_payload = {
+    window_fault_payload = {
         "CDCResponse": [
             {
                 "Fault": {
                     "Error": [
                         {
-                            "Message": "The changedSince date cannot be older than 30 days",
-                            "code": "3220",
+                            "Message": "Unsupported Operation",
+                            "Detail": (
+                                "Operation cdc with changedSince date 2020-01-01T00:00:00Z "
+                                "which is older than fixed days is not supported."
+                            ),
+                            "code": "500",
                         }
                     ],
                     "type": "ValidationFault",
@@ -628,10 +638,32 @@ def test_cdc_fault_raises_quickbooks_api_error(monkeypatch):
         ]
     }
 
-    monkeypatch.setattr(client, "request", lambda method, path, params=None: fault_payload)
+    monkeypatch.setattr(client, "request", lambda method, path, params=None: window_fault_payload)
 
-    with pytest.raises(QuickBooksAPIError, match="QuickBooks CDC fault"):
+    with pytest.raises(QuickBooksAPIError, match="QuickBooks CDC fault") as exc_info:
         client.fetch_cdc(["Invoice"], changed_since="2020-01-01T00:00:00Z")
+    assert exc_info.value.fault_code == "500"
+    assert exc_info.value.cdc_window_expired is True
+
+    other_fault_payload = {
+        "CDCResponse": [
+            {
+                "Fault": {
+                    "Error": [
+                        {
+                            "Message": "Authorization Failure",
+                            "code": "5020",
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    monkeypatch.setattr(client, "request", lambda method, path, params=None: other_fault_payload)
+    with pytest.raises(QuickBooksAPIError) as other_exc:
+        client.fetch_cdc(["Invoice"], changed_since="2026-01-01T00:00:00Z")
+    assert other_exc.value.fault_code == "5020"
+    assert other_exc.value.cdc_window_expired is False
 
 
 def test_token_refresh_callback_invoked(monkeypatch):
@@ -1225,3 +1257,111 @@ def test_sandbox_client_sets_sandbox_qbo_app_url(monkeypatch, sample_invoice):
     monkeypatch.setattr(prod_client, "fetch_all", lambda *args, **kwargs: iter([sample_invoice]))
     prod_rows = list(quickbooks_source(client=prod_client, entities=["Invoice"]))
     assert prod_rows[0]["url"].startswith("https://app.qbo.intuit.com/app/invoice")
+
+
+def test_network_error_strips_url_and_query_params(monkeypatch):
+    """Verify RequestException error messages keep only exception class, never URL/?query=."""
+    import requests
+
+    client = QuickBooksClient(
+        realm_id="12345",
+        client_id="cid",
+        client_secret="csec",
+        refresh_token="rtok",
+        access_token="tok",
+        max_retries=0,
+    )
+
+    def fail_request(*args, **kwargs):
+        raise requests.ConnectionError(
+            "HTTPSConnectionPool: Max retries for https://quickbooks.api.intuit.com/v3/company/12345/query?query=SELECT+*+FROM+Invoice"
+        )
+
+    monkeypatch.setattr(client.session, "request", fail_request)
+    with pytest.raises(QuickBooksAPIError) as api_exc:
+        client.request("GET", "query", params={"query": "SELECT * FROM Invoice"})
+    assert str(api_exc.value) == "Network error (ConnectionError)."
+    assert "?query=" not in str(api_exc.value)
+    assert "SELECT" not in str(api_exc.value)
+
+    def fail_refresh(*args, **kwargs):
+        raise requests.Timeout("Read timed out connecting to https://oauth.platform.intuit.com")
+
+    monkeypatch.setattr(client.session, "post", fail_refresh)
+    with pytest.raises(QuickBooksAuthError) as auth_exc:
+        client.refresh_access_token()
+    assert str(auth_exc.value) == "Token refresh network error (Timeout)."
+    assert "oauth.platform.intuit.com" not in str(auth_exc.value)
+
+
+def test_quickbooks_source_rejects_raw_refresh_token_kwargs():
+    """Verify quickbooks_source only accepts client, token_provider, or access_token."""
+    with pytest.raises(TypeError):
+        quickbooks_source(
+            realm_id="12345",
+            client_id="cid",
+            client_secret="csec",
+            refresh_token="rtok",
+        )
+
+    with pytest.raises(ValueError, match="token_provider"):
+        quickbooks_source(realm_id="12345")
+
+
+def test_cdc_changed_since_uses_prior_walk_start_and_handles_quiet_company(
+    sample_invoice, tmp_path, monkeypatch
+):
+    """Verify CDC changedSince uses walk_started_at and skips /cdc proactively past 29 days."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    run1_start = (now - timedelta(days=2)).replace(microsecond=0)
+    run2_start = (now - timedelta(days=1)).replace(microsecond=0)
+
+    class FakeDatetime:
+        current = run1_start
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+        @classmethod
+        def fromisoformat(cls, s):
+            return datetime.fromisoformat(s)
+
+    monkeypatch.setattr("cognee_community_connector_quickbooks.quickbooks.datetime", FakeDatetime)
+
+    # Quiet company: latest invoice edit is 6 months old
+    inv1 = dict(sample_invoice)
+    inv1["MetaData"] = {
+        "CreateTime": "2024-04-01T08:00:00Z",
+        "LastUpdatedTime": "2024-04-01T09:30:00Z",
+    }
+    client = FakeQuickBooksClient(invoices=[inv1], realm_id="company_quiet")
+
+    db_path = (tmp_path / "qb_quiet.db").as_posix()
+    pipeline = dlt.pipeline(
+        pipeline_name="test_qb_quiet",
+        destination=dlt.destinations.sqlalchemy(f"sqlite:///{db_path}"),
+        pipelines_dir=str(tmp_path / "pipelines"),
+    )
+
+    # Run 1: Syncs 2024 invoice; stores walk_started_at as cdc_since
+    pipeline.run(quickbooks_source(client=client, entities=["Invoice"]))
+    assert client.cdc_calls == []
+
+    # Run 2: No entity edits at all -> CDC uses run1_start (2 days ago), NOT 2024!
+    FakeDatetime.current = run2_start
+    pipeline.run(quickbooks_source(client=client, entities=["Invoice"]))
+    assert client.cdc_calls[-1] == (
+        ["Invoice"],
+        run1_start.isoformat().replace("+00:00", "Z"),
+    )
+    assert client.active_id_calls == []
+
+    # Run 3: Advance 35 days past run2_start -> proactively skips /cdc and uses active ID sweep
+    FakeDatetime.current = run2_start + timedelta(days=35)
+    cdc_calls_before = len(client.cdc_calls)
+    pipeline.run(quickbooks_source(client=client, entities=["Invoice"]))
+    assert len(client.cdc_calls) == cdc_calls_before
+    assert client.active_id_calls == ["Invoice"]

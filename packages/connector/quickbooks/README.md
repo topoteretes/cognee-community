@@ -14,7 +14,7 @@ cognify pipeline to extract entities, relationships, and knowledge graph memorie
 ## Features
 
 - 📑 **Dual-Layer Entity Extraction**: Ingests Invoices, Bills, Credit Memos, and customer/vendor notes as semantic markdown cards into Cognee's Knowledge Graph.
-- ⏱️ **Incremental Sync**: Uses QuickBooks `Metadata.LastUpdatedTime` cursor to fetch only new or modified transactions on subsequent runs.
+- ⏱️ **Incremental Sync**: Uses QuickBooks `MetaData.LastUpdatedTime` cursor to fetch only new or modified transactions on subsequent runs.
 - 🗑️ **Resilient Forget-on-Delete**: Deletions upstream in QuickBooks emit `_deleted=True` tombstones via Change Data Capture (CDC) API, backed by active ID sweeps if CDC is unavailable or returns an incomplete delta.
 - 🛡️ **Anti-Corruption Guardrails**: If an Intuit CDC query fails, times out, hits the 1,000-object cap, or an active-ID sweep fails, tombstone emission is aborted or deferred so live memory is never corrupted.
 - 🏢 **Multi-Company & Realm Isolation**: Scoped via `PIPELINE_SCOPE_ATTR` (`resource_name` / `realm_id`) and realm-namespaced IDs (`quickbooks:<realm_id>:...`) so multiple companies never collide in the same dataset.
@@ -30,6 +30,12 @@ uv pip install cognee-community-connector-quickbooks
 # Or install locally from this monorepo:
 cd packages/connector/quickbooks && uv sync --all-extras
 ```
+
+## QuickBooks Setup (First Refresh Token & Realm ID)
+
+Before running your first sync, obtain your Intuit OAuth credentials (`Client ID`, `Client Secret`, initial `Refresh Token`) and Company/Sandbox `Realm ID`:
+1. Follow the step-by-step setup instructions in [`examples/example.py`](examples/example.py) (module docstring).
+2. Create an app in the [Intuit Developer Portal](https://developer.intuit.com/) with QuickBooks Online Accounting scope, grab your Sandbox `realmId` + keys under **Development -> Keys & credentials**, and generate your first refresh token in the [Intuit OAuth 2.0 Playground](https://developer.intuit.com/app/developer/playground).
 
 ---
 
@@ -100,11 +106,11 @@ if __name__ == "__main__":
 
 ## OAuth Refresh Token Rotation & External Token Services
 
-Intuit rotates OAuth 2.0 refresh tokens upon usage, and Intuit access tokens expire after 60 minutes. Depending on where tokens live:
+Intuit rotates OAuth 2.0 refresh tokens upon usage, and Intuit access tokens expire after 60 minutes. `quickbooks_source` only accepts a pre-configured `client`, an external `token_provider`, or a short-lived `access_token` (so a rotated refresh token is never discarded inside the DLT source):
 
-- **App-managed refresh tokens**: Refresh **outside** the DLT resource via `QuickBooksClient(..., on_token_refreshed=handle_token_refreshed)` and call `client.refresh_access_token()` before syncing so rotated refresh tokens persist synchronously in your vault.
+- **App-managed refresh tokens**: Construct `QuickBooksClient(..., on_token_refreshed=handle_token_refreshed)`, call `client.refresh_access_token()` outside DLT, and pass `client=client` to `quickbooks_source(...)` so rotated refresh tokens persist synchronously in your vault.
 - **External token-broker / host service**: Pass `token_provider=<callable>` alongside `realm_id` so the connector pulls short-lived access tokens lazily and refreshes once on HTTP `401` without ever holding `client_secret` or `refresh_token`.
-- **Static one-shot `access_token`**: If a short-lived static token expires partway through a large initial sync, already-fetched rows and the `LastUpdatedTime` cursor are checkpointed and deletion sweeps are deferred so the next run resumes seamlessly instead of restarting from scratch. If the token is invalid before any records sync (`401` with 0 progress), `QuickBooksAuthError` raises immediately.
+- **Static one-shot `access_token`**: Pass `access_token=...` and `realm_id=...`. If the short-lived static token expires partway through a large initial sync, already-fetched rows and the `MetaData.LastUpdatedTime` cursor are checkpointed and deletion sweeps are deferred so the next run resumes seamlessly instead of restarting from scratch. If the token is invalid before any records sync (`401` with 0 progress), `QuickBooksAuthError` raises immediately.
 
 ---
 

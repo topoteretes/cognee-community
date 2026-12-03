@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cognee.shared.logging_utils import get_logger
@@ -38,7 +38,7 @@ INVOICES_SUFFIX = "invoices"
 BILLS_SUFFIX = "bills"
 MEMOS_SUFFIX = "memos"
 CDC_MAX_OBJECTS = 1000
-CDC_WINDOW_EXPIRED_CODE = "3220"
+CDC_MAX_LOOKBACK_DAYS = 29
 
 SUPPORTED_ENTITIES = ("Invoice", "Bill", "CreditMemo")
 
@@ -105,6 +105,17 @@ def _is_newer_timestamp(candidate: str, current: str | None) -> bool:
         return cand_dt > curr_dt
     except ValueError:
         return candidate > current
+
+
+def _is_within_cdc_window(since: str, days: int = CDC_MAX_LOOKBACK_DAYS) -> bool:
+    """Return False when changedSince is older than Intuit's 30-day CDC look-back window."""
+    try:
+        since_dt = datetime.fromisoformat(since)
+        if since_dt.tzinfo is None:
+            since_dt = since_dt.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - since_dt) <= timedelta(days=days)
+    except ValueError:
+        return True
 
 
 def _qbo_app_base(sandbox: bool = False) -> str:
@@ -341,11 +352,9 @@ def _credit_memo_to_card(
 
 
 def quickbooks_source(
-    client_id: str | None = None,
-    client_secret: str | None = None,
-    refresh_token: str | None = None,
-    access_token: str | None = None,
     realm_id: str | None = None,
+    access_token: str | None = None,
+    token_provider: Callable[[], str] | None = None,
     sandbox: bool = True,
     entities: list[str] | None = None,
     id_prefix: str | None = None,
@@ -355,27 +364,24 @@ def quickbooks_source(
     full_refresh: bool = False,
     check_active: Callable[[], None] | None = None,
     default_currency: str | None = None,
-    token_provider: Callable[[], str] | None = None,
 ):
     """Return a dlt source yielding QuickBooks Online transactions for ``cognee.remember``.
 
     Note on OAuth tokens:
-        Prefer refreshing outside the DLT resource and passing a pre-configured ``client``
-        (with ``on_token_refreshed``) or a fresh ``access_token``. When an external service
-        owns the Intuit refresh token and only issues short-lived access tokens, pass
-        ``token_provider`` so ``QuickBooksClient`` can pull a fresh token lazily and once on
-        HTTP 401 without holding client credentials.
+        Never pass long-lived ``refresh_token`` credentials into the DLT source — refreshed
+        tokens would not be persisted across runs. Instead, either pass a pre-configured
+        ``client`` (with ``on_token_refreshed`` handled before sync), an external
+        ``token_provider``, or a short-lived ``access_token`` alongside ``realm_id``.
 
     Args:
-        client_id: Intuit OAuth 2.0 Client ID.
-        client_secret: Intuit OAuth 2.0 Client Secret.
-        refresh_token: OAuth 2.0 Refresh Token.
-        access_token: Optional active bearer token.
         realm_id: QuickBooks Online Company ID (required unless ``client`` is supplied).
+        access_token: Optional short-lived bearer token when using ``realm_id`` directly.
+        token_provider: Optional callable returning a fresh bearer access token when an
+            external service manages OAuth refresh centrally.
         sandbox: Use Intuit developer sandbox if True, production if False.
         entities: List of entities to sync, e.g. ["Invoice", "Bill", "CreditMemo"].
         id_prefix: Namespace prefix for document IDs (default: "quickbooks:<realm_id>").
-        client: Pre-configured QuickBooksClient instance (useful for token persistence or testing).
+        client: Pre-configured QuickBooksClient instance (for OAuth refresh persistence or tests).
         resource_name: Unique scope and table prefix for multi-account isolation
             (default: "quickbooks_<realm_id>").
         include_private_notes: Whether to ingest internal private notes (default: False).
@@ -385,8 +391,6 @@ def quickbooks_source(
         check_active: Optional host callback checked via ``dlt_utils.guarded_rows`` between items.
         default_currency: Optional ISO currency fallback when Intuit omits ``CurrencyRef``
             (e.g. single-currency companies without multicurrency enabled).
-        token_provider: Optional callable returning a fresh bearer access token when an
-            external service manages OAuth refresh centrally.
 
     Returns:
         dlt source tagged with document mode for Cognee entity extraction.
@@ -423,11 +427,13 @@ def quickbooks_source(
     else:
         if not realm_id:
             raise ValueError("QuickBooks realm_id (Company ID) is required.")
+        if not (access_token or token_provider):
+            raise ValueError(
+                "Provide client, token_provider, or access_token so OAuth refresh tokens "
+                "are managed outside the DLT source."
+            )
         active_client = QuickBooksClient(
             realm_id=realm_id,
-            client_id=client_id,
-            client_secret=client_secret,
-            refresh_token=refresh_token,
             access_token=access_token,
             sandbox=sandbox,
             token_provider=token_provider,
@@ -494,7 +500,15 @@ def quickbooks_source(
                 last_updated = (
                     None if (full_refresh or notes_flag_changed) else state.get("last_updated_time")
                 )
+                prev_cdc_since = (
+                    None
+                    if (full_refresh or notes_flag_changed)
+                    else (state.get("cdc_since") or last_updated)
+                )
                 known_ids = set(state.get("known_ids", []))
+                walk_started_at = (
+                    datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                )
 
                 current_sync_ids: set[str] = set()
                 newest_updated = last_updated
@@ -608,52 +622,64 @@ def quickbooks_source(
                     cdc_deleted_ids: set[str] = set()
 
                     if last_updated:
-                        try:
-                            cdc_records = active_client.fetch_cdc(
-                                [entity_name], changed_since=last_updated
-                            )
-                            if len(cdc_records) >= CDC_MAX_OBJECTS:
-                                logger.warning(
-                                    "QuickBooks %s CDC returned %d object(s) (Intuit's %d cap; "
-                                    "response may be truncated). Falling back to active ID sweep.",
-                                    entity_name,
-                                    len(cdc_records),
-                                    CDC_MAX_OBJECTS,
-                                )
-                                cdc_succeeded = False
-                            else:
-                                for cdc_item in cdc_records:
-                                    item_type = cdc_item.get("_entity_type")
-                                    if item_type and item_type.lower() != entity_name.lower():
-                                        continue
-                                    cdc_status = cdc_item.get("status") or cdc_item.get("Status")
-                                    if cdc_status == "Deleted":
-                                        del_id = str(cdc_item.get("Id") or "").strip()
-                                        if not del_id:
-                                            continue
-                                        cdc_deleted_ids.add(del_id)
-                                        if del_id in known_ids:
-                                            sync_stats["deleted"] += 1
-                                        doc_id = (
-                                            f"{effective_prefix}:{entity_name.lower()}:{del_id}"
-                                        )
-                                        yield {
-                                            "id": doc_id,
-                                            "_deleted": True,
-                                        }
-                                cdc_succeeded = True
-                        except (QuickBooksRateLimitError, QuickBooksAuthError) as exc:
-                            _handle_interrupted_sync(exc, "CDC", mark_private_notes=True)
-                            return
-                        except QuickBooksAPIError as cdc_exc:
-                            if cdc_exc.fault_code != CDC_WINDOW_EXPIRED_CODE:
-                                raise
+                        if prev_cdc_since and not _is_within_cdc_window(prev_cdc_since):
                             logger.warning(
-                                "QuickBooks CDC window exceeded 30 days (fault %s); falling back "
-                                "to active ID sweep.",
-                                cdc_exc.fault_code,
+                                "QuickBooks %s CDC window (%s) exceeds %d days; skipping CDC "
+                                "and falling back to active ID sweep.",
+                                entity_name,
+                                prev_cdc_since,
+                                CDC_MAX_LOOKBACK_DAYS,
                             )
                             cdc_succeeded = False
+                        else:
+                            try:
+                                cdc_records = active_client.fetch_cdc(
+                                    [entity_name], changed_since=prev_cdc_since or last_updated
+                                )
+                                if len(cdc_records) >= CDC_MAX_OBJECTS:
+                                    logger.warning(
+                                        "QuickBooks %s CDC returned %d object(s) "
+                                        "(Intuit's %d cap; falling back to active ID sweep).",
+                                        entity_name,
+                                        len(cdc_records),
+                                        CDC_MAX_OBJECTS,
+                                    )
+                                    cdc_succeeded = False
+                                else:
+                                    for cdc_item in cdc_records:
+                                        item_type = cdc_item.get("_entity_type")
+                                        if item_type and item_type.lower() != entity_name.lower():
+                                            continue
+                                        cdc_status = cdc_item.get("status") or cdc_item.get(
+                                            "Status"
+                                        )
+                                        if cdc_status == "Deleted":
+                                            del_id = str(cdc_item.get("Id") or "").strip()
+                                            if not del_id:
+                                                continue
+                                            cdc_deleted_ids.add(del_id)
+                                            if del_id in known_ids:
+                                                sync_stats["deleted"] += 1
+                                            doc_id = (
+                                                f"{effective_prefix}:{entity_name.lower()}:{del_id}"
+                                            )
+                                            yield {
+                                                "id": doc_id,
+                                                "_deleted": True,
+                                            }
+                                    cdc_succeeded = True
+                            except (QuickBooksRateLimitError, QuickBooksAuthError) as exc:
+                                _handle_interrupted_sync(exc, "CDC", mark_private_notes=True)
+                                return
+                            except QuickBooksAPIError as cdc_exc:
+                                if not getattr(cdc_exc, "cdc_window_expired", False):
+                                    raise
+                                logger.warning(
+                                    "QuickBooks CDC window exceeded 30 days (fault %s); falling "
+                                    "back to active ID sweep.",
+                                    cdc_exc.fault_code,
+                                )
+                                cdc_succeeded = False
 
                     # 2. Deletion sweep: Full walk already fetched all active IDs; incremental
                     # fallback after 30-day CDC expiry or 1000-object cap uses fetch_active_ids.
@@ -687,6 +713,7 @@ def quickbooks_source(
 
                     if newest_updated:
                         state["last_updated_time"] = newest_updated
+                    state["cdc_since"] = walk_started_at
                     state["include_private_notes"] = bool(include_private_notes)
 
                     logger.info(

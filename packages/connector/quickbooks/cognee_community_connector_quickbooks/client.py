@@ -50,29 +50,47 @@ def _parse_retry_after(headers: Any) -> float | None:
         return None
 
 
-def _extract_fault_code(resp: Any) -> str | None:
-    """Extract Intuit Fault error code or OAuth error key without exposing response body."""
+def _extract_fault_details(resp: Any) -> tuple[str | None, bool]:
+    """Extract Intuit Fault code/OAuth error key and CDC window-expiry flag safely."""
     try:
         payload = resp.json()
     except Exception:
-        return None
+        return None, False
 
     if not isinstance(payload, dict):
-        return None
+        return None, False
 
     fault = payload.get("Fault")
     if isinstance(fault, dict):
         errors = fault.get("Error")
         if isinstance(errors, list) and errors and isinstance(errors[0], dict):
             code = errors[0].get("code")
-            if code is not None:
-                return str(code)
+            code_str = str(code) if code is not None else None
+            msg = str(errors[0].get("Message") or "")
+            detail = str(errors[0].get("Detail") or "")
+            is_cdc_window = _is_cdc_window_fault(code_str, msg, detail)
+            return code_str, is_cdc_window
 
     oauth_err = payload.get("error")
     if oauth_err is not None:
-        return str(oauth_err)
+        return str(oauth_err), False
 
-    return None
+    return None, False
+
+
+def _extract_fault_code(resp: Any) -> str | None:
+    """Extract Intuit Fault error code or OAuth error key without exposing response body."""
+    code, _ = _extract_fault_details(resp)
+    return code
+
+
+def _is_cdc_window_fault(code: str | None, message: str, detail: str) -> bool:
+    """Detect Intuit's CDC >30-day changedSince rejection (Fault code 500 Unsupported Operation)."""
+    msg_lower = message.lower()
+    detail_lower = detail.lower()
+    if code == "500" and ("unsupported" in msg_lower or "fixed days" in detail_lower):
+        return True
+    return "changedsince" in detail_lower and "older" in detail_lower
 
 
 class QuickBooksError(Exception):
@@ -99,10 +117,12 @@ class QuickBooksAPIError(QuickBooksError):
         message: str,
         status_code: int | None = None,
         fault_code: str | None = None,
+        cdc_window_expired: bool = False,
     ):
         super().__init__(message)
         self.status_code = status_code
         self.fault_code = fault_code
+        self.cdc_window_expired = cdc_window_expired
 
 
 class QuickBooksClient:
@@ -165,7 +185,9 @@ class QuickBooksClient:
                 timeout=30,
             )
         except requests.RequestException as exc:
-            raise QuickBooksAuthError(f"Token refresh request failed: {exc}") from exc
+            raise QuickBooksAuthError(
+                f"Token refresh network error ({type(exc).__name__})."
+            ) from exc
 
         if resp.status_code != 200:
             fault_code = _extract_fault_code(resp)
@@ -253,9 +275,7 @@ class QuickBooksClient:
                 )
             except requests.RequestException as exc:
                 if attempt == self.max_retries:
-                    raise QuickBooksAPIError(
-                        f"Network error communicating with QuickBooks: {exc}"
-                    ) from exc
+                    raise QuickBooksAPIError(f"Network error ({type(exc).__name__}).") from exc
                 time.sleep(DEFAULT_BACKOFF_FACTOR**attempt)
                 continue
 
@@ -270,8 +290,13 @@ class QuickBooksClient:
                     try:
                         refresh_fn()
                     except Exception as refresh_exc:
+                        detail = (
+                            str(refresh_exc)
+                            if isinstance(refresh_exc, QuickBooksAuthError)
+                            else type(refresh_exc).__name__
+                        )
                         raise QuickBooksAuthError(
-                            f"Authentication failed on 401 retry: {refresh_exc}"
+                            f"Authentication failed on 401 retry: {detail}"
                         ) from refresh_exc
                     return self.request(
                         method=method,
@@ -296,23 +321,25 @@ class QuickBooksClient:
             # Server error retry
             if resp.status_code in (500, 502, 503, 504):
                 if attempt == self.max_retries:
-                    fault_code = _extract_fault_code(resp)
+                    fault_code, cdc_window_expired = _extract_fault_details(resp)
                     suffix = f" (fault code {fault_code})" if fault_code else ""
                     raise QuickBooksAPIError(
                         f"QuickBooks server error {resp.status_code}{suffix}",
                         status_code=resp.status_code,
                         fault_code=fault_code,
+                        cdc_window_expired=cdc_window_expired,
                     )
                 time.sleep(DEFAULT_BACKOFF_FACTOR**attempt)
                 continue
 
             if not (200 <= resp.status_code < 300):
-                fault_code = _extract_fault_code(resp)
+                fault_code, cdc_window_expired = _extract_fault_details(resp)
                 suffix = f" (fault code {fault_code})" if fault_code else ""
                 raise QuickBooksAPIError(
                     f"QuickBooks API returned error {resp.status_code}{suffix}",
                     status_code=resp.status_code,
                     fault_code=fault_code,
+                    cdc_window_expired=cdc_window_expired,
                 )
 
             if not getattr(resp, "content", None) and not getattr(resp, "text", None):
@@ -445,9 +472,15 @@ class QuickBooksClient:
             if fault:
                 errors = fault.get("Error") or []
                 err_item = errors[0] if isinstance(errors, list) and errors else {}
-                code = str(err_item.get("code") or "")
+                code = str(err_item.get("code") or "") or None
+                msg = str(err_item.get("Message") or "")
+                detail = str(err_item.get("Detail") or "")
                 err_text = f"QuickBooks CDC fault (code {code})" if code else "QuickBooks CDC fault"
-                raise QuickBooksAPIError(err_text, fault_code=code or None)
+                raise QuickBooksAPIError(
+                    err_text,
+                    fault_code=code,
+                    cdc_window_expired=_is_cdc_window_fault(code, msg, detail),
+                )
 
             query_response = container.get("QueryResponse") or []
             for qr in query_response:

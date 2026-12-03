@@ -164,6 +164,7 @@ class FakeQuickBooksClient:
         self.query_history: list[str] = []
         self.fetch_calls: list[tuple[str, str | None]] = []
         self.active_id_calls: list[str] = []
+        self.cdc_calls: list[tuple[list[str], str]] = []
         self.fetched_ids: list[str] = []
 
     def fetch_all(
@@ -219,6 +220,7 @@ class FakeQuickBooksClient:
         return {str(item["Id"]) for item in items if "Id" in item}
 
     def fetch_cdc(self, entities: list[str], changed_since: str):
+        self.cdc_calls.append((list(entities), changed_since))
         if self.cdc_error:
             raise self.cdc_error
         return self.cdc_records
