@@ -34,8 +34,8 @@ Every graph/vector/hybrid adapter package structures its tests as:
 
 ### Individual adapter tests (docker service or hosted instance)
 - `test_qdrant.yml`, `test_redis.yml`, `test_valkey.yml`, `test_milvus.yml`,
-  `test_opensearch.yml`, `test_singlestore.yml`, `test_weaviate.yml` (hosted,
-  needs `WEAVIATE_API_URL`/`WEAVIATE_API_KEY`) — vector
+  `test_opensearch.yml`, `test_elasticsearch.yml`, `test_singlestore.yml`,
+  `test_weaviate.yml` (hosted, needs `WEAVIATE_API_URL`/`WEAVIATE_API_KEY`) — vector
 - `test_memgraph.yml`, `test_falkordb.yml`, `test_turingdb.yml`,
   `test_pggraph.yml` — graph (NetworkX runs inline in
   `graph_db_community_tests.yml`; it needs no server)
@@ -44,7 +44,7 @@ Every graph/vector/hybrid adapter package structures its tests as:
 
 ### Adapters covered by contract tests only
 azureaisearch, moss, pinecone, turbopuffer (graph + vector), spanner,
-arcadedb (graph + hybrid), opengauss, helixdb — their backing services are
+arcadedb (graph + hybrid), opengauss, helixdb, neptune — their backing services are
 cloud-only or have no reliable CI docker story yet. Their unit tier (contract
 conformance + any mocked suites, e.g. openGauss's fully-mocked adapter tests
 and Spanner's mocked suite) runs on every PR; live tests are documented in
@@ -54,6 +54,24 @@ each package's README for manual runs.
 - `test_with_cognee_dev.yml` — manual: test one package against cognee@dev
 - `test_all_with_cognee_dev.yml` — manual: matrix over packages against an
   arbitrary cognee ref
+
+### Cognee version bump
+- `bump_cognee.yml` — daily and manual (optional `version` input). When a new
+  stable cognee is on PyPI, opens one PR on `automation/bump-cognee-<base>` that bumps
+  every adapter under `packages/{graph,vector,hybrid}`:
+  - pins, adapter package versions, version strings and lock files, done by
+    `.github/scripts/bump_cognee.py`
+  - new optional adapter methods, done by an agent step following
+    `.github/prompts/bump_cognee_agent.md`
+
+  A person reviews the PR, fixes breaking changes on its branch, merges and
+  publishes to PyPI. The workflow does nothing when the adapters are up to date
+  or a PR for that version is open, and never force-pushes over a reviewer's
+  commits; a branch left behind by a merged or closed bump PR is rebuilt. Closing a bump PR skips that version on the daily runs; a manual run
+  bumps it anyway. Needs the `COGNEE_BUMP_PR_TOKEN` secret (a PAT or app token, since
+  PRs opened with `GITHUB_TOKEN` don't run CI) and `ANTHROPIC_API_KEY` for the
+  agent step. Run the mechanical part locally with
+  `python .github/scripts/bump_cognee.py apply --version X --skip-locks`.
 
 ## Usage
 
