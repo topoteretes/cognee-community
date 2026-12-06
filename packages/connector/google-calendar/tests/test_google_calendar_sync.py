@@ -121,8 +121,24 @@ def test_all_day_event_and_omitted_attendees(cal):
 
     upserts, _, _ = sync(cal, {})
 
-    assert "When: all day, 2026-11-08 to 2026-11-08" in upserts[rid(holiday)]["content"]
+    assert "When: all day, 2026-11-08" in upserts[rid(holiday)]["content"]
     assert "and more not listed by Google" in upserts[rid(big)]["content"]
+
+
+def test_all_day_leap_year_single_day(cal):
+    eid = cal.put_all_day("primary", "Leap", "2028-02-29")
+
+    upserts, _, _ = sync(cal, {})
+
+    assert "When: all day, 2028-02-29" in upserts[rid(eid)]["content"]
+
+
+def test_all_day_year_boundary_multi_day(cal):
+    eid = cal.put_all_day("primary", "NYE trip", "2026-12-31", days=3)
+
+    upserts, _, _ = sync(cal, {})
+
+    assert "When: all day, 2026-12-31 to 2027-01-02" in upserts[rid(eid)]["content"]
 
 
 def test_working_location_events_are_skipped(cal):
