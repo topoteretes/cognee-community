@@ -45,6 +45,20 @@ def test_default_database_name_when_empty():
     assert a.database_name == "cognee_graph"
 
 
+def test_reconstruct_same_name_keeps_in_memory_graph(tmp_path):
+    """Re-constructing with the same database_name must return the existing
+    instance together with any data already added to its in-memory graph."""
+    db = str(tmp_path / "alpha")
+
+    first = NetworkXAdapter(None, None, None, db)
+    first.graph.add_edge("A", "B", key="relates_to")
+
+    second = NetworkXAdapter(None, None, None, db)
+
+    assert second is first
+    assert second.graph.has_edge("A", "B", key="relates_to")
+
+
 @pytest.mark.asyncio
 async def test_write_through_one_instance_does_not_affect_other(tmp_path):
     alpha_path = str(tmp_path / "alpha")
