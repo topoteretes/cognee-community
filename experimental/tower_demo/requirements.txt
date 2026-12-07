@@ -123,7 +123,7 @@ fastapi-users==14.0.1
     #   fastapi-users-db-sqlalchemy
 fastapi-users-db-sqlalchemy==7.0.0
     # via fastapi-users
-filelock==3.18.0
+filelock==4.3.0
     # via
     #   huggingface-hub
     #   virtualenv
