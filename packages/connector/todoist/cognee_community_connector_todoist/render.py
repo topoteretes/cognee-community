@@ -1,6 +1,6 @@
 """Render Todoist objects to Markdown for Cognee document ingestion."""
 
-from todoist_api_python.models import Task, Project
+from todoist_api_python.models import Project, Task
 
 
 def render_task(task: Task) -> str:
@@ -14,7 +14,7 @@ def render_task(task: Task) -> str:
     parts = []
 
     # Title with completion status
-    status = "✅ " if task.checked else ""
+    status = "✅ " if task.completed_at else ""
     parts.append(f"# {status}{task.content}")
 
     # Description
@@ -26,7 +26,8 @@ def render_task(task: Task) -> str:
     if task.priority and task.priority > 1:
         meta.append(f"Priority: {task.priority}")
     if task.due:
-        meta.append(f"Due: {task.due}")
+        due_date = getattr(task.due, "date", task.due)
+        meta.append(f"Due: {due_date}")
     if task.labels:
         meta.append(f"Labels: {', '.join(task.labels)}")
     if task.project_id:
@@ -50,9 +51,6 @@ def render_project(project: Project) -> str:
     parts = []
 
     parts.append(f"# Project: {project.name}")
-
-    if project.comment_count and project.comment_count > 0:
-        parts.append(f"Comments: {project.comment_count}")
 
     if project.is_favorite:
         parts.append("★ Favorite")

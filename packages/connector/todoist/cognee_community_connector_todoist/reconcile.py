@@ -1,9 +1,10 @@
 """Reconciliation utilities for forget-on-delete pattern."""
 
-from typing import Any, Dict, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 
-def mark_deleted(items: Iterator[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
+def mark_deleted(items: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     """
     Add _deleted flag to items marked as deleted upstream.
 
@@ -22,7 +23,7 @@ def mark_deleted(items: Iterator[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
         yield item
 
 
-def filter_volatile_fields(item: Dict[str, Any], volatile_fields: list[str]) -> Dict[str, Any]:
+def filter_volatile_fields(item: dict[str, Any], volatile_fields: list[str]) -> dict[str, Any]:
     """
     Remove volatile fields that shouldn't affect content hash.
 
@@ -49,16 +50,6 @@ TASK_VOLATILE_FIELDS = [
     "sync_id",
 ]
 
-PROJECT_VOLATILE_FIELDS = [
-    "child_order",
-    "color",
-    "view_style",
-    "parent_id",
-    "sync_id",
-]
+PROJECT_VOLATILE_FIELDS = ["child_order", "color", "view_style", "parent_id", "sync_id"]
 
-COMMENT_VOLATILE_FIELDS = [
-    "posted_at",
-    "posted_by_uid",
-    "sync_id",
-]
+COMMENT_VOLATILE_FIELDS = ["posted_at", "posted_by_uid", "sync_id"]

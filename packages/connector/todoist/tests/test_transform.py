@@ -1,27 +1,20 @@
 """Tests for Todoist render and reconciliation transforms."""
 
-import pytest
-from todoist_api_python.models import Task, Project, Comment
-
-from cognee_community_connector_todoist.render import render_task, render_project
 from cognee_community_connector_todoist.reconcile import (
-    filter_volatile_fields,
-    TASK_VOLATILE_FIELDS,
-    PROJECT_VOLATILE_FIELDS,
     COMMENT_VOLATILE_FIELDS,
+    PROJECT_VOLATILE_FIELDS,
+    TASK_VOLATILE_FIELDS,
+    filter_volatile_fields,
 )
+from cognee_community_connector_todoist.render import render_project, render_task
+from tests.conftest import make_project, make_task
 
 
 class TestRenderTask:
     """Tests for task → Markdown rendering."""
 
     def test_basic_task_renders_title_and_content(self):
-        task = Task(
-            id="123",
-            content="Buy groceries",
-            description="Milk, eggs, bread",
-            checked=False,
-        )
+        task = make_task(content="Buy groceries", description="Milk, eggs, bread")
 
         markdown = render_task(task)
 
@@ -30,11 +23,8 @@ class TestRenderTask:
         assert "View in Todoist" in markdown
 
     def test_completed_task_shows_checkmark(self):
-        task = Task(
-            id="123",
-            content="Finished task",
-            description="",
-            checked=True,
+        task = make_task(
+            content="Finished task", description="", completed_at="2026-12-01T00:00:00Z"
         )
 
         markdown = render_task(task)
@@ -43,11 +33,9 @@ class TestRenderTask:
         assert "# ✅ Finished task" in markdown
 
     def test_task_with_priority_and_due_shows_metadata(self):
-        task = Task(
-            id="123",
+        task = make_task(
             content="Important task",
             description="",
-            checked=False,
             priority=4,
             due="2026-12-01",
             labels=["work", "urgent"],
@@ -62,15 +50,8 @@ class TestRenderTask:
         assert "Project ID: 456" in markdown
 
     def test_task_without_optional_fields_renders_cleanly(self):
-        task = Task(
-            id="123",
-            content="Simple task",
-            description="",
-            checked=False,
-            priority=1,
-            due=None,
-            labels=[],
-            project_id=None,
+        task = make_task(
+            content="Simple task", description="", priority=1, due=None, labels=[], project_id=None
         )
 
         markdown = render_task(task)
@@ -86,12 +67,7 @@ class TestRenderProject:
     """Tests for project → Markdown rendering."""
 
     def test_basic_project_renders_name(self):
-        project = Project(
-            id="456",
-            name="Personal",
-            comment_count=0,
-            is_favorite=False,
-        )
+        project = make_project(name="Personal", is_favorite=False)
 
         markdown = render_project(project)
 
@@ -99,17 +75,11 @@ class TestRenderProject:
         assert "View in Todoist" in markdown
 
     def test_favorite_project_shows_star(self):
-        project = Project(
-            id="456",
-            name="Work",
-            comment_count=10,
-            is_favorite=True,
-        )
+        project = make_project(name="Work", is_favorite=True)
 
         markdown = render_project(project)
 
         assert "★ Favorite" in markdown
-        assert "Comments: 10" in markdown
 
 
 class TestFilterVolatileFields:

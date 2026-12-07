@@ -1,19 +1,45 @@
 """Todoist /sync endpoint client with rate-limit resilience and cursor management."""
 
 import asyncio
+from dataclasses import dataclass, field
+from typing import TypeVar
+
 import httpx
-from dataclasses import dataclass
-from typing import List, Optional
-from todoist_api_python.models import Task, Project, Comment
+from todoist_api_python.models import Comment, Project, Task
+
+_ModelT = TypeVar("_ModelT")
+
+
+def _parse_sync_models(model_cls: type[_ModelT], payloads, deleted_ids: list[str]) -> list[_ModelT]:
+    """Parse /sync payloads into SDK models, collecting deleted object ids.
+
+    The sync endpoint reports deletions with an ``is_deleted`` flag that has
+    no counterpart on the SDK models, so those entries are separated here
+    for the caller's forget-on-delete handling. Remaining payloads use the
+    sync API's field names, which the SDK models accept via their
+    deserialization aliases (``from_dict``).
+    """
+    objects = []
+    for payload in payloads:
+        payload = dict(payload)
+        if payload.pop("is_deleted", False):
+            deleted_ids.append(payload["id"])
+            continue
+        objects.append(model_cls.from_dict(payload))
+    return objects
 
 
 @dataclass
 class SyncResult:
     """Result from Todoist /sync endpoint."""
+
     sync_token: str
-    items: List[Task]
-    projects: List[Project]
-    comments: List[Comment]
+    items: list[Task]
+    projects: list[Project]
+    comments: list[Comment]
+    deleted_task_ids: list[str] = field(default_factory=list)
+    deleted_project_ids: list[str] = field(default_factory=list)
+    deleted_comment_ids: list[str] = field(default_factory=list)
 
 
 class TodoistSyncClient:
@@ -36,11 +62,7 @@ class TodoistSyncClient:
             "Content-Type": "application/x-www-form-urlencoded",
         }
 
-    def sync(
-        self,
-        sync_token: str = "",
-        resource_types: Optional[List[str]] = None,
-    ) -> SyncResult:
+    def sync(self, sync_token: str = "", resource_types: list[str] | None = None) -> SyncResult:
         """
         Perform a sync request to Todoist.
 
@@ -55,10 +77,8 @@ class TodoistSyncClient:
             resource_types = ["items", "projects", "comments"]
 
         import json
-        payload = {
-            "sync_token": sync_token,
-            "resource_types": json.dumps(resource_types),
-        }
+
+        payload = {"sync_token": sync_token, "resource_types": json.dumps(resource_types)}
 
         # Run async sync in event loop
         try:
@@ -74,37 +94,47 @@ class TodoistSyncClient:
             for attempt in range(self.MAX_RETRIES + 1):
                 try:
                     resp = await client.post(
-                        f"{self.BASE_URL}{self.SYNC_ENDPOINT}",
-                        data=payload,
-                        headers=self._headers,
+                        f"{self.BASE_URL}{self.SYNC_ENDPOINT}", data=payload, headers=self._headers
                     )
 
                     if resp.status_code == 429:
                         # Rate limited — respect Retry-After or exponential backoff
                         retry_after = resp.headers.get("Retry-After")
-                        wait_time = float(retry_after) if retry_after else self.BASE_BACKOFF * (2 ** attempt)
+                        wait_time = (
+                            float(retry_after) if retry_after else self.BASE_BACKOFF * (2**attempt)
+                        )
                         await asyncio.sleep(wait_time)
                         continue
 
                     resp.raise_for_status()
                     data = resp.json()
 
+                    deleted_task_ids: list[str] = []
+                    deleted_project_ids: list[str] = []
+                    deleted_comment_ids: list[str] = []
                     return SyncResult(
                         sync_token=data["sync_token"],
-                        items=[Task(**item) for item in data.get("items", [])],
-                        projects=[Project(**proj) for proj in data.get("projects", [])],
-                        comments=[Comment(**comm) for comm in data.get("comments", [])],
+                        items=_parse_sync_models(Task, data.get("items", []), deleted_task_ids),
+                        projects=_parse_sync_models(
+                            Project, data.get("projects", []), deleted_project_ids
+                        ),
+                        comments=_parse_sync_models(
+                            Comment, data.get("comments", []), deleted_comment_ids
+                        ),
+                        deleted_task_ids=deleted_task_ids,
+                        deleted_project_ids=deleted_project_ids,
+                        deleted_comment_ids=deleted_comment_ids,
                     )
 
                 except httpx.HTTPStatusError as e:
                     if e.response.status_code >= 500 and attempt < self.MAX_RETRIES:
-                        await asyncio.sleep(self.BASE_BACKOFF * (2 ** attempt))
+                        await asyncio.sleep(self.BASE_BACKOFF * (2**attempt))
                         continue
                     raise
 
-                except httpx.RequestError as e:
+                except httpx.RequestError:
                     if attempt < self.MAX_RETRIES:
-                        await asyncio.sleep(self.BASE_BACKOFF * (2 ** attempt))
+                        await asyncio.sleep(self.BASE_BACKOFF * (2**attempt))
                         continue
                     raise
 
