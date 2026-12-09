@@ -27,12 +27,8 @@ class NetworkXAdapter(GraphDBInterface):
     management, persistence, and auxiliary functionalities.
     """
 
-    _instance = None
-    graph = None  # Class variable to store the singleton instance
+    _instances: dict[str, "NetworkXAdapter"] = {}
 
-    #:TODO: Since networkx is not a real database these params dont make sense but they are
-    #:TODO: needed for now because of cognee third party graph db interface handling.
-    #:TODO: We have to find a better solution
     def __new__(
         cls,
         graph_database_url,
@@ -41,13 +37,13 @@ class NetworkXAdapter(GraphDBInterface):
         database_name,
         **kwargs,
     ):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance.graph_database_url = graph_database_url
-            cls._instance.graph_database_username = graph_database_username
-            cls._instance.graph_database_password = graph_database_password
-            cls._instance.database_name = database_name if database_name else "cognee_graph"
-        return cls._instance
+        key = database_name if database_name else "cognee_graph"
+        inst = cls._instances.get(key)
+        if inst is None:
+            inst = super().__new__(cls)
+            inst._initialized = False
+            cls._instances[key] = inst
+        return inst
 
     def __init__(
         self,
@@ -57,12 +53,16 @@ class NetworkXAdapter(GraphDBInterface):
         database_name="",
         **kwargs,
     ):
+        if self._initialized:
+            return
+
         self.database_name = database_name if database_name else "cognee_graph"
         self.filename = f"{self.database_name}.pkl"
         self.graph = nx.MultiDiGraph()
         self.graph_database_url = graph_database_url
         self.graph_database_username = graph_database_username
         self.graph_database_password = graph_database_password
+        self._initialized = True
 
     async def get_graph_data(self):
         """
