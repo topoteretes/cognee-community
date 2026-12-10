@@ -28,6 +28,7 @@ from cognee_community_connector_todoist import todoist_source
 
 DATASET_NAME = "todoist"
 
+
 async def main() -> None:
     if not os.environ.get("TODOIST_API_KEY"):
         print("Set TODOIST_API_KEY (get it from https://todoist.com/prefs/integrations)")
@@ -49,6 +50,7 @@ async def main() -> None:
         "\nComplete or delete a task in Todoist, then re-run: "
         "completed tasks persist, deleted tasks are forgotten."
     )
+
 
 if __name__ == "__main__":
     asyncio.run(main())
