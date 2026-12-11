@@ -1,7 +1,5 @@
 """Pytest configuration and fixtures for Todoist connector tests."""
 
-from unittest.mock import AsyncMock
-
 import pytest
 from todoist_api_python.models import Comment, Project, Task
 
@@ -89,14 +87,3 @@ def mock_project():
 def mock_comment():
     """Create a mock Comment object."""
     return make_comment()
-
-
-@pytest.fixture
-def mock_todoist_api():
-    """Mock the TodoistAPIAsync for integration tests."""
-    with pytest.MonkeyPatch().context() as mp:
-        mock_api = AsyncMock()
-        mp.setattr(
-            "cognee_community_connector_todoist.client.TodoistAPIAsync", lambda token: mock_api
-        )
-        yield mock_api

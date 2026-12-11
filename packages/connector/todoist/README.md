@@ -7,14 +7,12 @@ Sync your Todoist tasks, projects, and comments into Cognee for persistent, sear
 - **Incremental sync** — Uses Todoist's `/sync` endpoint with `sync_token` cursor for efficient delta updates
 - **Forget-on-delete** — Deleted tasks/projects removed from Cognee on next sync
 - **Completed tasks retained** — Finished tasks stay in memory (only hard deletions are forgotten)
-- **Rich content** — Tasks include description, comments, project context
+- **Rich content** — Tasks render with description and project; comments sync as their own resource
 - **Rate-limit resilient** — Handles 429 with exponential backoff and `Retry-After`
 
 ## Installation
 
 ```bash
-pip install "cognee[todoist]"
-# or from source
 pip install -e packages/connector/todoist
 ```
 
@@ -71,10 +69,10 @@ Get your API token: https://todoist.com/prefs/integrations → "API token"
 |-------|---------------|
 | New task/project | Ingested as document |
 | Task edited | Content hash updated → re-ingested |
-| Task completed (`checked=true`) | **Retained** in memory |
+| Task completed (`completed_at` set) | **Retained** in memory |
 | Task deleted (`is_deleted=true`) | **Removed** from graph/vector stores |
 | Project deleted | **Removed** from memory |
-| Comment added/edited | Appended to parent task document |
+| Comment added/edited | Ingested as its own resource |
 
 ## Architecture
 
@@ -89,6 +87,7 @@ packages/connector/todoist/
 ├── examples/
 │   └── example.py            # Runnable demo (above)
 ├── tests/
+│   ├── test_client.py
 │   ├── test_todoist_source.py
 │   └── test_transform.py
 ├── pyproject.toml
