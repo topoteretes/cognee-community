@@ -10,7 +10,7 @@ control plane instead.
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cognee_community_hybrid_adapter_neptune import NeptuneAnalyticsAdapter, NeptuneGraphDB
@@ -18,6 +18,7 @@ from cognee_community_hybrid_adapter_neptune import neptune_graph_adapter as gra
 from cognee_community_hybrid_adapter_neptune.exceptions import (
     NeptuneAnalyticsConfigurationError,
 )
+from cognee_community_hybrid_adapter_neptune.neptune_analytics_adapter import IndexSchema
 
 LANCEDB_DEFAULT = "/cognee-storage/system/databases/cognee.lancedb"
 
@@ -115,3 +116,45 @@ def test_without_the_handlers_a_missing_endpoint_is_still_an_error(handlers, url
 
     with pytest.raises((OSError, ValueError)):
         NeptuneAnalyticsAdapter(graph_database_url=url)
+
+
+async def test_unbound_vector_store_is_empty_for_cognees_routing_index(handlers):
+    """cognee 1.6.10 keeps its dataset routing index in the global vector store.
+
+    Deleting a dataset deletes its routing rows there, and ``improve`` reads them before
+    writing. The global engine has no graph, so it reads as an empty store and deletes
+    are no-ops; a write still raises, and cognee then searches without routing.
+    """
+    handlers(graph="neptune_analytics_graph", vector="neptune_analytics_vector")
+    engine = NeptuneAnalyticsAdapter(url=LANCEDB_DEFAULT, embedding_engine=MagicMock())
+    ids = ["5f0c4a52-3a6b-4c1e-9d0b-0d6f9a1b2c3d"]
+
+    assert await engine.has_collection("DatasetRoute_text") is False
+    assert await engine.retrieve("DatasetRoute_text", ids) == []
+    assert await engine.score_by_ids("DatasetRoute_text", ids, [0.1, 0.2]) == []
+    await engine.delete_data_points("DatasetRoute_text", ids)  # no error
+    with pytest.raises(NotImplementedError):
+        await engine.upsert_raw_vectors("DatasetRoute_text", [])
+
+
+async def test_unbound_vector_store_refuses_dataset_writes(handlers):
+    handlers(graph="neptune_analytics_graph", vector="neptune_analytics_vector")
+    embedding = MagicMock()
+    embedding.embed_text = AsyncMock(return_value=[[0.1, 0.2]])
+    engine = NeptuneAnalyticsAdapter(url=LANCEDB_DEFAULT, embedding_engine=embedding)
+    point = IndexSchema(id="5f0c4a52-3a6b-4c1e-9d0b-0d6f9a1b2c3d", text="a memory")
+
+    with pytest.raises(Exception, match="has no graph"):
+        await engine.create_data_points("DocumentChunk_text", [point])
+
+
+async def test_bound_vector_store_still_queries_its_graph(handlers, no_aws):
+    handlers(graph="neptune_analytics_graph", vector="neptune_analytics_vector")
+    engine = NeptuneAnalyticsAdapter(graph_database_url="neptune-graph://g-abc1234567")
+    engine._client = MagicMock()
+    engine._client.query.return_value = []
+
+    assert await engine.has_collection("DatasetRoute_text") is True
+    await engine.delete_data_points("DatasetRoute_text", ["x"])
+    assert await engine.retrieve("DatasetRoute_text", ["x"]) == []
+    assert engine._client.query.call_count == 2
