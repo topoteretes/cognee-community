@@ -29,7 +29,7 @@ than a local server:
    your embedding model's dimension.
 2. AWS credentials authorized to access the graph, available through the
    standard AWS credential chain, for example `AWS_ACCESS_KEY_ID`,
-   `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` (plus `AWS_SESSION_TOKEN` for
+   `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION` (plus `AWS_SESSION_TOKEN` for
    temporary credentials).
 3. A configured LLM and embedding model for Cognee (`LLM_API_KEY`, ...).
 
@@ -53,8 +53,78 @@ GRAPH_DATABASE_PROVIDER=neptune
 GRAPH_DATABASE_URL=neptune-graph://g-abc1234567
 ```
 
-Neptune has no per-dataset database handler, so it requires
-`ENABLE_BACKEND_ACCESS_CONTROL=false`.
+With these settings alone, every dataset shares the one graph, so they need
+`ENABLE_BACKEND_ACCESS_CONTROL=false`. For multi-user access control, give each
+dataset its own graph instead (next section).
+
+## Multi-user access control: a graph per dataset
+
+With `ENABLE_BACKEND_ACCESS_CONTROL=true`, cognee keeps every dataset in its own
+graph and vector database. The `neptune_analytics_graph` and
+`neptune_analytics_vector` dataset database handlers do that with a Neptune
+Analytics graph per dataset: the graph is created the first time the dataset is
+used and deleted when the dataset is deleted or pruned. Datasets are isolated by
+being separate graphs, so an IAM policy can also be limited to one dataset's graph.
+
+```bash
+ENABLE_BACKEND_ACCESS_CONTROL=true
+GRAPH_DATABASE_PROVIDER=neptune_analytics
+VECTOR_DB_PROVIDER=neptune_analytics
+GRAPH_DATASET_DATABASE_HANDLER=neptune_analytics_graph
+VECTOR_DATASET_DATABASE_HANDLER=neptune_analytics_vector
+EMBEDDING_DIMENSIONS=1024          # the vector index width of each new graph
+AWS_DEFAULT_REGION=us-east-1       # or the profile's region; boto3 does not read AWS_REGION
+# GRAPH_DATABASE_URL / VECTOR_DB_URL are not used: each dataset has its own graph.
+```
+
+With the graph-only `neptune` provider and another vector store, set just
+`GRAPH_DATASET_DATABASE_HANDLER=neptune_analytics_graph`; its graphs are then
+created without a vector index.
+
+By default each graph is a
+[graph session](https://docs.aws.amazon.com/neptune-analytics/latest/userguide/graph-sessions.html)
+of 4 s-NCU. A session bills compute per second only while it runs, stops by itself
+after about 15 minutes without queries (storage still bills), and resumes in under
+20 seconds on the next query, so a dataset that is not being used costs only its
+storage. Things to know before choosing it:
+
+- **Quotas.** An account can have 25 graph sessions per Region, 10 running at once,
+  and 10 provisioned graphs per Region. Each dataset is a graph, so these handlers
+  suit a modest number of datasets; request a quota increase for more.
+- **Regions.** Graph sessions are available in us-east-1, us-east-2, us-west-2,
+  ap-south-1, ap-southeast-1, ap-southeast-2, ap-northeast-1, eu-central-1,
+  eu-west-1 and eu-north-1. Elsewhere, set `NEPTUNE_DATASET_GRAPH_TYPE=provisioned`.
+- **First use.** A dataset's first use waits while its graph is created (about 30
+  seconds for a session, longer for a provisioned graph), and the first query after
+  an idle stop waits for the session to resume.
+- **Steady use.** A session that is queried all day never stops; a provisioned graph
+  can then cost less.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `NEPTUNE_DATASET_GRAPH_TYPE` | `session` or `provisioned` | `session` |
+| `NEPTUNE_DATASET_GRAPH_MEMORY` | Starting s-NCU of a session (4 or 8), or m-NCU of a provisioned graph (16 and up) | 4 / 16 |
+| `NEPTUNE_DATASET_GRAPH_NAME_PREFIX` | Graph names are `<prefix>-<dataset id>`; at most 26 lowercase letters, digits and single hyphens | `cognee` |
+| `NEPTUNE_DATASET_PUBLIC_CONNECTIVITY` | Make graphs reachable from the internet. Access is still IAM-authenticated. Without it, reach the graphs through a [private graph endpoint](https://docs.aws.amazon.com/neptune-analytics/latest/userguide/gettingStarted-connecting.html) in your VPC | `false` |
+| `NEPTUNE_DATASET_KMS_KEY_ID` | Customer managed KMS key for encryption at rest | AWS owned key |
+| `NEPTUNE_DATASET_DELETION_PROTECTION` | Create graphs with deletion protection. Deleting such a dataset then fails until protection is turned off on its graph; the handler never turns it off | `false` |
+| `NEPTUNE_DATASET_FINAL_SNAPSHOT` | Take a snapshot of a provisioned graph before deleting it (sessions have no snapshots) | `false` |
+| `NEPTUNE_DATASET_CREATE_TIMEOUT` | Seconds to wait for a graph to become available | `1800` |
+| `NEPTUNE_DATASET_POLL_INTERVAL` | Seconds between status checks while waiting | `10` |
+
+Each graph is tagged `cognee:dataset-id=<dataset id>`, `cognee:owner-id=<owner id>`
+and `cognee:managed-by=cognee-community-hybrid-adapter-neptune`. The handlers only
+use or delete a graph whose `cognee:dataset-id` tag matches the dataset: a graph
+that happens to have the same name but was not created for the dataset is reported
+and left untouched.
+
+The handlers store no credentials; they and the adapters use the standard AWS
+credential chain. The identity needs `neptune-graph:CreateGraph`, `TagResource`,
+`ListGraphs`, `GetGraph`, `ListTagsForResource` and `DeleteGraph` to manage the
+graphs, `ReadDataViaQuery`, `WriteDataViaQuery` and `DeleteDataViaQuery` to use
+them, and, for graph sessions, `StartGraph` so a stopped session can resume. The
+`cognee:managed-by` tag can limit the management actions to these graphs with
+`aws:RequestTag` / `aws:ResourceTag` conditions.
 
 ## Usage
 
@@ -138,3 +208,7 @@ poetry run pytest tests/unit
 `test_neptune_analytics_vector.py`) talk to a real Neptune Analytics graph named
 by `GRAPH_ID` and **delete its contents**; run them only against a disposable
 graph.
+
+`tests/test_neptune_dataset_handler_live.py` checks the per-dataset handlers end to
+end: it creates a real graph session, uses it and deletes it. It is skipped unless
+`NEPTUNE_DATASET_LIVE_TEST=1`; see the file for the settings it needs.
