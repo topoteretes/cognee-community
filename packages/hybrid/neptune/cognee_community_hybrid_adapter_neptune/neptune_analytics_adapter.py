@@ -21,7 +21,7 @@ from cognee.modules.graph.models.EdgeType import EdgeType
 from cognee.modules.graph.utils.prepare_edges_for_storage import get_edge_retrieval_text
 from cognee.shared.logging_utils import get_logger
 
-from .neptune_graph_adapter import NeptuneGraphDB, resolve_graph_id
+from .neptune_graph_adapter import NeptuneGraphDB
 
 logger = get_logger("NeptuneAnalyticsAdapter")
 
@@ -107,7 +107,8 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
         """
         # Initialize the graph database functionality
         super().__init__(
-            graph_id=resolve_graph_id(graph_id, graph_database_url or url),
+            graph_id=graph_id,
+            graph_database_url=graph_database_url or url,
             region=region,
             aws_access_key_id=aws_access_key_id,
             aws_secret_access_key=aws_secret_access_key,
@@ -155,9 +156,10 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
             - collection_name (str): The name of the collection to check for existence.
         Returns:
         --------
-            - bool: Always return True.
+            - bool: True, except on the global engine of the per-dataset handlers, which has
+              no graph and so holds no collection.
         """
-        return True
+        return not self._holds_nothing()
 
     async def create_collection(
         self,
@@ -254,6 +256,8 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
             raise NotImplementedError(
                 "NeptuneAnalyticsAdapter.retrieve does not return stored vectors"
             )
+        if self._holds_nothing():
+            return []
         # Do the fetch for each node
         params = {"node_ids": data_point_ids, "collection_name": collection_name}
         query_string = (
@@ -282,7 +286,7 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
     ) -> list[ScoredResult]:
         """Score every requested vector using server-side cosine distance, without ANN."""
         ids = list(dict.fromkeys(str(point_id) for point_id in data_point_ids))
-        if not ids:
+        if not ids or self._holds_nothing():
             return []
         query = (
             f"MATCH (n:{self._VECTOR_NODE_LABEL}) "
@@ -485,6 +489,8 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
               points.
             - data_point_ids (list[str]): A list of IDs of the data points to delete.
         """
+        if self._holds_nothing():
+            return
         params = {"node_ids": data_point_ids, "collection_name": collection_name}
         query_string = (
             f"MATCH (n :{self._VECTOR_NODE_LABEL}) "
@@ -553,7 +559,23 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
         # Run actual truncate
         self._client.query(f"MATCH (n :{self._VECTOR_NODE_LABEL}) DETACH DELETE n")
 
+    def _holds_nothing(self) -> bool:
+        """Whether this is the global engine of the per-dataset handlers, which has no graph.
+
+        cognee keeps deployment-wide state in the global vector store, outside any
+        dataset: its dataset routing index (cognee 1.6.10) reads it during search and
+        ``improve`` and deletes a dataset's rows from it when the dataset is deleted. With
+        a graph per dataset that store is empty and stays empty, so it answers reads with
+        nothing and deletes as no-ops. Writing to it still raises (``upsert_raw_vectors``
+        is not implemented, and ``create_data_points`` needs a graph), which turns routing
+        off: cognee then searches every dataset the user may read.
+        """
+        return getattr(self, "unbound", False)
+
     async def is_empty(self) -> bool:
+        if self._holds_nothing():
+            await self.check_control_plane()
+            return True
         query = """
         MATCH (n)
         RETURN true

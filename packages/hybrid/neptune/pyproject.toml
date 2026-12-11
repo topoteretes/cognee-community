@@ -12,7 +12,9 @@ dependencies = [
     # resolves the litellm the upstream release was tested against.
     "litellm==1.105.0",
     "langchain_aws>=0.2.22",
-    "boto3>=1.43.1,<2",
+    # 1.44.13 adds Neptune Analytics graph sessions (computeConfiguration), the
+    # default graph type of the per-dataset handlers.
+    "boto3>=1.44.13,<2",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +28,7 @@ dev = [
 module = [
   "cognee.*",
   "langchain_aws.*",
+  "boto3.*",
   "botocore.*",
 ]
 ignore_missing_imports = true
