@@ -59,6 +59,38 @@ def resolve_graph_id(graph_id: str | None, endpoint_url: str | None) -> str:
     return endpoint_url.replace(NEPTUNE_ENDPOINT_URL, "", 1)
 
 
+# The dataset handlers' names (neptune_dataset_database_handler.py), repeated here so this
+# module does not import the handler module (which imports this one).
+_DATASET_HANDLERS = ("neptune_analytics_graph", "neptune_analytics_vector")
+
+
+def per_dataset_graphs_configured() -> bool:
+    """True when cognee is set to give each dataset its own Neptune Analytics graph.
+
+    cognee still builds one global graph and vector engine from ``GRAPH_DATABASE_URL`` /
+    ``VECTOR_DB_URL`` for work done outside a dataset, its ``/health`` check for example.
+    With the per-dataset handlers there is no global graph for those URLs to name.
+    """
+    from cognee.infrastructure.databases.graph.config import get_graph_config
+    from cognee.infrastructure.databases.vector import get_vectordb_config
+
+    return (
+        get_graph_config().graph_dataset_database_handler in _DATASET_HANDLERS
+        or get_vectordb_config().vector_dataset_database_handler in _DATASET_HANDLERS
+    )
+
+
+class _NoGraph:
+    """Client of an unbound adapter (see ``NeptuneGraphDB``): every use is an error."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise NeptuneAnalyticsConfigurationError(
+            message="This Neptune Analytics engine has no graph. With the per-dataset "
+            "handlers each dataset has its own graph, and cognee's global engine (used "
+            "outside a dataset) has none; run this inside a dataset's context."
+        )
+
+
 def _quote_relationship_type(relationship_name: str) -> str:
     """Backtick-quote a relationship type for safe interpolation into openCypher.
 
@@ -115,6 +147,25 @@ class NeptuneGraphDB(GraphDBInterface):
                 "langchain_aws is not available. Please install it to use Neptune Analytics."
             )
 
+        self.unbound = (
+            not graph_id
+            and not (graph_database_url or "").startswith(NEPTUNE_ENDPOINT_URL)
+            and per_dataset_graphs_configured()
+        )
+        if getattr(self, "unbound", False):
+            # cognee's global engine under the per-dataset handlers: there is no graph to
+            # connect to. is_empty() (cognee's health check) checks that the Neptune
+            # Analytics control plane answers instead; anything else is an error.
+            self.graph_id = None
+            self.region = region
+            self.aws_access_key_id = None
+            self.aws_secret_access_key = None
+            self.aws_session_token = None
+            self.config = None
+            self._client: Any = _NoGraph()
+            logger.info("Neptune Analytics engine has no graph: datasets have their own graphs")
+            return
+
         graph_id = resolve_graph_id(graph_id, graph_database_url)
 
         # Validate configuration
@@ -140,7 +191,7 @@ class NeptuneGraphDB(GraphDBInterface):
         )
 
         # Initialize Neptune Analytics client using langchain_aws
-        self._client: Any = self._initialize_client()
+        self._client = self._initialize_client()
         logger.info('Initialized Neptune Analytics adapter in region: "%s"', self.region)
 
     def _initialize_client(self) -> Any | None:
@@ -184,6 +235,8 @@ class NeptuneGraphDB(GraphDBInterface):
         evicted from ``_create_graph_engine``'s cache. The underlying boto3
         client is cleaned up if present.
         """
+        if getattr(self, "unbound", False):
+            return
         if hasattr(self, "_client") and self._client is not None:
             # NeptuneAnalyticsGraph wraps a boto3 client; close it if available
             underlying = getattr(self._client, "client", None)
@@ -881,8 +934,34 @@ class NeptuneGraphDB(GraphDBInterface):
             logger.error(f"Failed to get neighborhood: {error_msg}")
             raise RuntimeError(f"Failed to get neighborhood: {error_msg}") from e
 
+    async def check_control_plane(self) -> None:
+        """List one graph, failing fast, to show Neptune Analytics is reachable."""
+        import asyncio
+
+        import boto3
+
+        client = boto3.client(
+            "neptune-graph",
+            region_name=self.region or None,
+            config=Config(
+                user_agent_appid="Cognee",
+                connect_timeout=5,
+                read_timeout=5,
+                retries={"max_attempts": 1},
+            ),
+        )
+        await asyncio.to_thread(client.list_graphs, maxResults=1)
+
     async def is_empty(self) -> bool:
-        """Return True if the graph contains no nodes."""
+        """Return True if the graph contains no nodes.
+
+        An unbound adapter (cognee's global engine under the per-dataset handlers) has
+        no graph: it checks that the Neptune Analytics control plane answers with the
+        configured credentials and reports itself empty.
+        """
+        if getattr(self, "unbound", False):
+            await self.check_control_plane()
+            return True
         query = f"""
             MATCH (n:{self._GRAPH_NODE_LABEL})
             RETURN count(n) AS node_count

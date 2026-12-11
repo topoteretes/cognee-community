@@ -21,7 +21,7 @@ from cognee.modules.graph.models.EdgeType import EdgeType
 from cognee.modules.graph.utils.prepare_edges_for_storage import get_edge_retrieval_text
 from cognee.shared.logging_utils import get_logger
 
-from .neptune_graph_adapter import NeptuneGraphDB, resolve_graph_id
+from .neptune_graph_adapter import NeptuneGraphDB
 
 logger = get_logger("NeptuneAnalyticsAdapter")
 
@@ -107,7 +107,8 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
         """
         # Initialize the graph database functionality
         super().__init__(
-            graph_id=resolve_graph_id(graph_id, graph_database_url or url),
+            graph_id=graph_id,
+            graph_database_url=graph_database_url or url,
             region=region,
             aws_access_key_id=aws_access_key_id,
             aws_secret_access_key=aws_secret_access_key,
@@ -554,6 +555,9 @@ class NeptuneAnalyticsAdapter(NeptuneGraphDB, VectorDBInterface):
         self._client.query(f"MATCH (n :{self._VECTOR_NODE_LABEL}) DETACH DELETE n")
 
     async def is_empty(self) -> bool:
+        if getattr(self, "unbound", False):
+            await self.check_control_plane()
+            return True
         query = """
         MATCH (n)
         RETURN true

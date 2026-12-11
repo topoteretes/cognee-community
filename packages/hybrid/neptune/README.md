@@ -77,6 +77,13 @@ AWS_DEFAULT_REGION=us-east-1       # or the profile's region; boto3 does not rea
 # GRAPH_DATABASE_URL / VECTOR_DB_URL are not used: each dataset has its own graph.
 ```
 
+Leave `GRAPH_DATABASE_URL` and `VECTOR_DB_URL` unset. cognee still builds one global graph
+and vector engine for work outside a dataset, such as its `/health` check, but there is no
+global graph for them. With the handlers configured, those engines start without a graph:
+their health check lists the account's graphs to confirm Neptune Analytics is reachable
+with the configured credentials, and anything else they are asked to do fails with an error
+saying the engine has no graph.
+
 With the graph-only `neptune` provider and another vector store, set just
 `GRAPH_DATASET_DATABASE_HANDLER=neptune_analytics_graph`; its graphs are then
 created without a vector index.
