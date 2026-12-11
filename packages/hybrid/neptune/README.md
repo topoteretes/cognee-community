@@ -133,6 +133,39 @@ them, and, for graph sessions, `StartGraph` so a stopped session can resume. The
 `cognee:managed-by` tag can limit the management actions to these graphs with
 `aws:RequestTag` / `aws:ResourceTag` conditions.
 
+To forbid public graphs in IAM as well, condition `CreateGraph` on
+`neptune-graph:PublicConnectivity` being `false`, and deny `CreateGraph`, `UpdateGraph`
+and `RestoreGraphFromSnapshot` when it is `true`. Keep `TagResource` in a statement of
+its own: creating a graph with tags is also authorized as `TagResource`, which has no
+`PublicConnectivity` key, so a statement requiring it never allows the tagging, and
+every `CreateGraph` is denied.
+
+```json
+[
+  {"Effect": "Allow", "Action": "neptune-graph:CreateGraph",
+   "Resource": "arn:aws:neptune-graph:<region>:<account>:graph/*",
+   "Condition": {"StringEquals": {"aws:RequestTag/cognee:managed-by": "cognee-community-hybrid-adapter-neptune"},
+                 "Bool": {"neptune-graph:PublicConnectivity": "false"}}},
+  {"Effect": "Allow", "Action": "neptune-graph:TagResource",
+   "Resource": "arn:aws:neptune-graph:<region>:<account>:graph/*",
+   "Condition": {"StringEquals": {"aws:RequestTag/cognee:managed-by": "cognee-community-hybrid-adapter-neptune"}}},
+  {"Effect": "Deny",
+   "Action": ["neptune-graph:CreateGraph", "neptune-graph:UpdateGraph", "neptune-graph:RestoreGraphFromSnapshot"],
+   "Resource": "*",
+   "Condition": {"Bool": {"neptune-graph:PublicConnectivity": "true"}}}
+]
+```
+
+Grant `StartGraph` on the account's graphs (`graph/*`) without a tag condition. Every
+query on a graph session is also authorized as `StartGraph`, and that check carries no
+`aws:ResourceTag` context, so a tag-scoped `StartGraph` denies all queries. The data and
+management actions themselves can still be scoped with `aws:ResourceTag`.
+
+Private graphs are reached through the Region's Neptune Analytics interface VPC
+endpoints (`com.amazonaws.<region>.neptune-graph` for the control plane and
+`com.amazonaws.<region>.neptune-graph-data` for queries) with private DNS enabled. One
+pair per VPC serves every graph, so no per-graph private endpoint is needed.
+
 ## Usage
 
 Import the `register` module before using Cognee. It makes the `neptune` and
