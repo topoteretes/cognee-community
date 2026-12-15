@@ -21,16 +21,16 @@ async def main():
 
     # --- Example 2: extract pages and add them to cognee ---
     print("\nExtracting pages and adding them to cognee...")
-    await cognee.prune.prune_data()
-    await cognee.prune.prune_system(metadata=True)
-
     await extract_and_add(["https://docs.cognee.ai/"], dataset_name="webrouter_example")
 
     # --- Example 3: search the web and add the result pages to cognee ---
     print("\nSearching and adding results to cognee...")
     await search_and_add(query, max_results=3, dataset_name="webrouter_search")
 
-    search_results = await cognee.search("What is cognee?")
+    search_results = await cognee.search(
+        "What is cognee?",
+        datasets=["webrouter_example", "webrouter_search"],
+    )
     print("\nSearch results after ingestion:")
     for result in search_results:
         print(f"  - {result}")
