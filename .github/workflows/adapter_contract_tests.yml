@@ -47,6 +47,7 @@ jobs:
           - packages/graph/turingdb
           - packages/graph/typedb
           - packages/vector/azureaisearch
+          - packages/vector/elasticsearch
           - packages/vector/milvus
           - packages/vector/moss
           - packages/vector/opengauss
@@ -62,6 +63,7 @@ jobs:
           - packages/hybrid/duckdb
           - packages/hybrid/falkordb
           - packages/hybrid/helixdb
+          - packages/hybrid/neptune
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
