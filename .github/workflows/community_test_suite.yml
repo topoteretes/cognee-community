@@ -27,8 +27,33 @@ jobs:
     name: Adapter Contract Tests
     uses: ./.github/workflows/adapter_contract_tests.yml
 
+  # The suites below call live LLM/embedding services and need repository
+  # secrets. On forks (or any repo) without those secrets they cannot run,
+  # so gate them on secret presence and skip instead of failing. The
+  # offline contract tests above always run.
+  check-secrets:
+    name: Check integration secrets
+    runs-on: ubuntu-22.04
+    outputs:
+      has-secrets: ${{ steps.check.outputs.has-secrets }}
+    steps:
+      - name: Check for LLM/embedding secrets
+        id: check
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          EMBEDDING_API_KEY: ${{ secrets.EMBEDDING_API_KEY }}
+        run: |
+          if [ -n "$LLM_API_KEY" ] && [ -n "$EMBEDDING_API_KEY" ]; then
+            echo "has-secrets=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-secrets=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::LLM/embedding secrets not configured; skipping credential-dependent integration suites."
+          fi
+
   test-vector-databases:
     name: Test Vector Databases
+    needs: check-secrets
+    if: needs.check-secrets.outputs.has-secrets == 'true'
     uses: ./.github/workflows/vector_db_community_tests.yml
     with:
       databases: ${{ inputs.databases || 'all' }}
@@ -50,6 +75,8 @@ jobs:
 
   test-graph-databases:
     name: Test Graph Databases
+    needs: check-secrets
+    if: needs.check-secrets.outputs.has-secrets == 'true'
     uses: ./.github/workflows/graph_db_community_tests.yml
     with:
       databases: ${{ inputs.databases || 'all' }}
@@ -67,6 +94,8 @@ jobs:
 
   test-community-pipelines:
     name: Test Community Pipelines
+    needs: check-secrets
+    if: needs.check-secrets.outputs.has-secrets == 'true'
     uses: ./.github/workflows/community_pipeline_tests.yml
     with:
       python-version: ${{ inputs.python-version || '3.11.x' }}
@@ -83,6 +112,8 @@ jobs:
 
   test-community-retrievers:
     name: Test Community Retrievers
+    needs: check-secrets
+    if: needs.check-secrets.outputs.has-secrets == 'true'
     uses: ./.github/workflows/community_retriever_tests.yml
     with:
       python-version: ${{ inputs.python-version || '3.11.x' }}
@@ -99,6 +130,8 @@ jobs:
 
   test-community-tasks:
     name: Test Community Tasks
+    needs: check-secrets
+    if: needs.check-secrets.outputs.has-secrets == 'true'
     uses: ./.github/workflows/community_task_tests.yml
     with:
       python-version: ${{ inputs.python-version || '3.11.x' }}
@@ -131,16 +164,15 @@ jobs:
           echo "| Pipelines | ${{ needs.test-community-pipelines.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Retrievers | ${{ needs.test-community-retrievers.result }} |" >> $GITHUB_STEP_SUMMARY
 
-          if [[
-            "${{ needs.contract-tests.result }}" == "success" &&
-            "${{ needs.test-vector-databases.result }}" == "success" &&
-            "${{ needs.test-graph-databases.result }}" == "success" &&
-            "${{ needs.test-community-pipelines.result }}" == "success" &&
-            "${{ needs.test-community-retrievers.result }}" == "success"
-          ]]; then
-            echo "✅ All community tests passed!"
+          ok() { [ "$1" = "success" ] || [ "$1" = "skipped" ]; }
+          if [ "${{ needs.contract-tests.result }}" = "success" ] &&
+             ok "${{ needs.test-vector-databases.result }}" &&
+             ok "${{ needs.test-graph-databases.result }}" &&
+             ok "${{ needs.test-community-pipelines.result }}" &&
+             ok "${{ needs.test-community-retrievers.result }}"; then
+            echo "✅ All community tests passed (credential-dependent suites may be skipped when secrets are not configured)!"
             exit 0
           else
             echo "❌ Some community tests failed!"
             exit 1
-          fi 
+          fi
