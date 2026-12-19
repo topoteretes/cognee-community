@@ -23,3 +23,11 @@ async def test_different_stores_are_isolated(tmp_path):
     assert a.filename.endswith("alpha.pkl")
     await b.add_edge(UUID(int=3), UUID(int=4), "owns")
     assert not await a.has_edge(UUID(int=3), UUID(int=4), "owns")
+
+
+def test_default_and_kwargs_construction():
+    # __init__ defaults every parameter, so __new__ must accept the same
+    # call shapes instead of raising TypeError before __init__ runs.
+    default = NetworkXAdapter()
+    assert default.database_name == "cognee_graph"
+    assert NetworkXAdapter(database_name="cognee_graph") is default

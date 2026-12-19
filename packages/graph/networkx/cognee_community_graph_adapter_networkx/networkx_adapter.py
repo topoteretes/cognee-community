@@ -35,10 +35,10 @@ class NetworkXAdapter(GraphDBInterface):
     #:TODO: We have to find a better solution
     def __new__(
         cls,
-        graph_database_url,
-        graph_database_username,
-        graph_database_password,
-        database_name,
+        graph_database_url=None,
+        graph_database_username=None,
+        graph_database_password=None,
+        database_name="",
         **kwargs,
     ):
         # One live handle per configured store: constructing a handle for a
