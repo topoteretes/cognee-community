@@ -1,5 +1,15 @@
-# This workflow will install Python dependencies, run tests and lint with a variety of Python versions
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python
+# Offline smoke checks that need no services or secrets.
+#
+# This repo is a monorepo of independently packaged adapters (see
+# packages/*/*/pyproject.toml, Python >=3.10). There is no root package or
+# requirements.txt, so a bare `pytest` at the root collects every adapter's
+# integration tests and fails on missing per-package dependencies and
+# external-service credentials. Those suites are covered by the per-adapter
+# workflows (test_*.yml), adapter_contract_tests.yml, and
+# community_test_suite.yml, which install each package's own dependencies.
+# This workflow therefore only runs checks that are meaningful offline:
+# lint, formatting, bytecode compilation, and unit tests with no
+# third-party imports.
 
 name: Python package
 
@@ -11,30 +21,29 @@ on:
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11"]
+        python-version: ["3.11", "3.12"]
 
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v3
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        python -m pip install flake8 pytest
-        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-    - name: Lint with flake8
+        python -m pip install ruff pytest
+    - name: Lint with Ruff
       run: |
-        # stop the build if there are Python syntax errors or undefined names
-        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-        # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
-        flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
-    - name: Test with pytest
+        ruff check .
+        ruff format --check .
+    - name: Compile all packages
       run: |
-        pytest
+        python -m compileall -q packages
+    - name: Test offline unit tests with pytest
+      run: |
+        pytest -q packages/vector/azureaisearch/tests/unit/test_search_score.py
