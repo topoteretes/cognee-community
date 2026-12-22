@@ -245,7 +245,13 @@ class QDrantAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
+    ):
         if not data_point_ids:
             return []
         original_ids = [str(UUID(str(point_id))) for point_id in data_point_ids]
@@ -253,7 +259,10 @@ class QDrantAdapter(VectorDBInterface):
         client = self.get_qdrant_client()
         try:
             results = await client.retrieve(
-                collection_name, list(dict.fromkeys(original_ids + scoped_ids)), with_payload=True
+                collection_name,
+                list(dict.fromkeys(original_ids + scoped_ids)),
+                with_payload=True,
+                with_vectors=include_vector,
             )
             # Retain legacy reads, but never return another dataset's points.
             by_id = {}
@@ -264,7 +273,13 @@ class QDrantAdapter(VectorDBInterface):
                 if original_id not in original_ids:
                     continue
                 if original_id not in by_id or str(result.id) == self._point_id(original_id):
-                    by_id[original_id] = result.model_copy(update={"id": original_id})
+                    update: dict = {"id": original_id}
+                    if include_vector:
+                        vector = result.vector
+                        if isinstance(vector, dict):
+                            vector = vector.get("text")
+                        update["payload"] = {**result.payload, "vector": vector}
+                    by_id[original_id] = result.model_copy(update=update)
             return list(by_id.values())
         finally:
             await client.close()

@@ -2,6 +2,8 @@
 
 import hashlib
 
+from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import EmbeddingResult
+
 
 class FakeEmbeddingEngine:
     """Implements cognee's EmbeddingEngine protocol without any network access.
@@ -16,8 +18,9 @@ class FakeEmbeddingEngine:
         # Some adapters read the underlying model name for collection naming.
         self.model = "fake-embedding-model"
 
-    async def embed_text(self, text: list[str]) -> list[list[float]]:
-        return [self._embed_one(item) for item in text]
+    async def embed_text(self, text: list[str]) -> EmbeddingResult:
+        # cognee >= 1.6.5 wraps the engine in a gateway that reads ``.tokens``.
+        return EmbeddingResult([self._embed_one(item) for item in text], tokens=0)
 
     def get_vector_size(self) -> int:
         return self.vector_size

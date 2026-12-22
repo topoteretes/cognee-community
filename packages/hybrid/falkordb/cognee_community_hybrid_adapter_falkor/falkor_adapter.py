@@ -697,6 +697,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[Node] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """
         Add multiple nodes to the graph in a single operation.
@@ -1653,7 +1655,10 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         return nodes, edges
 
     async def get_filtered_graph_data(
-        self, attribute_filters: list[dict[str, list[str | int]]]
+        self,
+        attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
     ) -> tuple[list[tuple[str, dict]], list[tuple[str, str, str, dict]]]:
         """
         Fetch nodes and edges filtered by attribute criteria.
@@ -1666,7 +1671,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         """
         # If no filters were provided, return full graph
         if not attribute_filters:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         where_clauses_n: list[str] = []
         where_clauses_m: list[str] = []
@@ -1687,7 +1693,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
         # If filters resolved to nothing (e.g. only empty lists), return full graph
         if not where_clauses_n:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         node_where_clause = " AND ".join(where_clauses_n)
         edge_where_clause = f"{' AND '.join(where_clauses_n)} AND {' AND '.join(where_clauses_m)}"
@@ -1704,10 +1711,13 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         RETURN n.id AS source, m.id AS target, TYPE(r) AS type, properties(r) AS properties
         """
 
-        result_nodes, result_edges = await asyncio.gather(
-            self.query(query_nodes, params),
-            self.query(query_edges, params),
-        )
+        if include_edges:
+            result_nodes, result_edges = await asyncio.gather(
+                self.query(query_nodes, params),
+                self.query(query_edges, params),
+            )
+        else:
+            result_nodes, result_edges = await self.query(query_nodes, params), None
 
         nodes: list[tuple[str, dict]] = []
         for record in result_nodes.result_set or []:
@@ -1716,7 +1726,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             nodes.append((node_id, node_properties))
 
         edges: list[tuple[str, str, str, dict]] = []
-        for record in result_edges.result_set or []:
+        for record in (result_edges.result_set if result_edges else None) or []:
             source_id = str(record[0])
             target_id = str(record[1])
             rel_type = str(record[2])

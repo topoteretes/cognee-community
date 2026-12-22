@@ -322,6 +322,8 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[Node] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         for node in nodes:
             if isinstance(node, tuple) and len(node) == 2:
@@ -674,10 +676,13 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         return nodes, edges
 
     async def get_filtered_graph_data(
-        self, attribute_filters: list[dict[str, list[str | int]]]
+        self,
+        attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
     ) -> tuple[list[Node], list[EdgeData]]:
         all_nodes_raw = await self._run_query("get_all_nodes")
-        all_edges_raw = await self._run_query("get_all_edges")
+        all_edges_raw = await self._run_query("get_all_edges") if include_edges else None
 
         filtered_node_ids: set[str] = set()
         filtered_nodes: list[Node] = []

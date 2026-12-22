@@ -1,6 +1,6 @@
-"""Offline conformance checks for community graph adapters against cognee 1.6.1.
+"""Offline conformance checks for community graph adapters against cognee 1.6.17.
 
-Call-shape sources (cognee v1.6.1):
+Call-shape sources (cognee v1.6.17):
 - construction: cognee/infrastructure/databases/graph/get_graph_engine.py
   -> adapter(graph_database_url=..., graph_database_username=...,
              graph_database_password=..., graph_database_port=...,
@@ -11,6 +11,13 @@ Call-shape sources (cognee v1.6.1):
   add_nodes(nodes, source_ref_key=..., pipeline_run_id=...) and
   add_edges(edges, source_ref_key=..., pipeline_run_id=...) — values may be
   None, but the keywords are always passed.
+- replace (1.6.11): cognee/tasks/memify/consolidate_entities.py calls
+  add_nodes(nodes, replace=True), and add_data_points passes replace=True for
+  tasks that change a stored node. An adapter that always overwrites may ignore
+  the value but must accept the keyword.
+- node-only reads (1.6.6): cognee/modules/retrieval/utils/resolved_context.py
+  calls get_filtered_graph_data(filters, include_edges=False) on every
+  graph-completion search, with no fallback.
 - nodeset search: cognee/modules/graph/cognee_graph/CogneeGraph.py calls
   get_nodeset_subgraph(node_type=..., node_name=...,
                        node_name_filter_operator=...).
@@ -37,7 +44,7 @@ def _bind(adapter_cls, method_name: str, *args, **kwargs):
     except TypeError as error:
         raise AssertionError(
             f"{adapter_cls.__name__}.{method_name}{signature} cannot be called as "
-            f"cognee 1.6.1 calls it (args={args}, kwargs={kwargs}): {error}"
+            f"cognee 1.6.17 calls it (args={args}, kwargs={kwargs}): {error}"
         ) from error
 
 
@@ -46,7 +53,7 @@ def _overrides(adapter_cls, method_name: str) -> bool:
 
 
 def assert_graph_contract(adapter_cls, *, check_constructor=True):
-    """Assert that *adapter_cls* satisfies the cognee 1.6.1 graph adapter contract.
+    """Assert that *adapter_cls* satisfies the cognee 1.6.17 graph adapter contract.
 
     Parameters:
         adapter_cls: the adapter class registered via use_graph_adapter (or the
@@ -72,6 +79,14 @@ def assert_graph_contract(adapter_cls, *, check_constructor=True):
     _bind(adapter_cls, "add_edges", [], source_ref_key=None, pipeline_run_id=None)
     _bind(adapter_cls, "add_nodes", [], source_ref_key="dataset:data", pipeline_run_id="run-1")
     _bind(adapter_cls, "add_edges", [], source_ref_key="dataset:data", pipeline_run_id="run-1")
+
+    # 1.6.11: entity consolidation overwrites stored nodes.
+    _bind(adapter_cls, "add_nodes", [], replace=True)
+    _bind(adapter_cls, "add_nodes", [], source_ref_key=None, pipeline_run_id=None, replace=True)
+
+    # 1.6.6: graph-completion search reads user decisions as nodes only.
+    _bind(adapter_cls, "get_filtered_graph_data", [{"type": ["FactConflict"]}])
+    _bind(adapter_cls, "get_filtered_graph_data", [{"type": ["FactConflict"]}], include_edges=False)
 
     # NodeSet-filtered retrieval shape.
     _bind(

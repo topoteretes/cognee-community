@@ -725,6 +725,8 @@ class TypeDBAdapter(ProvenanceMixin, GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """Upsert a batch of DataPoints in chunked, concurrent transactions,
         attaching provenance per chunk when ``source_ref_key`` is given. Rows
@@ -1202,7 +1204,12 @@ class TypeDBAdapter(ProvenanceMixin, GraphDBInterface):
         edge_docs = seed_edge_docs + await self._incident_edge_documents(wanted)
         return (list(nodes.items()), self._edges_within_node_set(edge_docs, set(nodes)))
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         """Nodes matching ``attribute_filters`` ({attribute: [values]}, all
         must match) and the edges between them. Filters on the promoted
         "type" / "name" attributes run server-side; others scan the payload
@@ -1216,6 +1223,8 @@ class TypeDBAdapter(ProvenanceMixin, GraphDBInterface):
 
         if promoted:
             nodes_by_id = await self._filtered_nodes_server_side(filters)
+            if not include_edges:
+                return (list(nodes_by_id.items()), [])
             edge_docs = await self._incident_edge_documents(nodes_by_id)
             return (
                 list(nodes_by_id.items()),
@@ -1230,6 +1239,8 @@ class TypeDBAdapter(ProvenanceMixin, GraphDBInterface):
             for node_id, properties in all_nodes
             if all(properties.get(attribute) in values for attribute, values in filters.items())
         ]
+        if not include_edges:
+            return (nodes, [])
         selected = {node_id for node_id, _ in nodes}
         edges = [edge for edge in all_edges if edge[0] in selected and edge[1] in selected]
         return (nodes, edges)

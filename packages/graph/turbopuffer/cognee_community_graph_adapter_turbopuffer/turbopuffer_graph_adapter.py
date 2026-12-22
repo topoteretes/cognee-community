@@ -289,6 +289,8 @@ class TurbopufferGraphAdapter(GraphDBInterface):
         nodes: Union[List[Tuple[str, Dict]], List[DataPoint]],
         source_ref_key: Optional[str] = None,
         pipeline_run_id: Optional[str] = None,
+        *,
+        replace: bool = False,
     ) -> None:
         if not nodes:
             return
@@ -671,10 +673,14 @@ class TurbopufferGraphAdapter(GraphDBInterface):
         return nodes, edges
 
     async def get_filtered_graph_data(
-        self, attribute_filters: List[Dict[str, List[Union[str, int]]]]
+        self,
+        attribute_filters: List[Dict[str, List[Union[str, int]]]],
+        *,
+        include_edges: bool = True,
     ) -> Tuple[List, List]:
         if not attribute_filters:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         allowed = {"id", "name", "type"}
         and_filters = []
@@ -696,8 +702,8 @@ class TurbopufferGraphAdapter(GraphDBInterface):
             nodes.append((str(row.id), data))
             node_ids.add(str(row.id))
 
-        if not node_ids:
-            return [], []
+        if not node_ids or not include_edges:
+            return nodes, []
 
         edge_rows = await self._query_all(self._edge_namespace())
         edges = []

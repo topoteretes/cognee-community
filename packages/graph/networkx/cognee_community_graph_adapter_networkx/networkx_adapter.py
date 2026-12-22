@@ -126,6 +126,8 @@ class NetworkXAdapter(GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """
         Bulk add multiple nodes to the graph and persist the graph state to the file.
@@ -877,7 +879,12 @@ class NetworkXAdapter(GraphDBInterface):
 
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters: list[dict[str, list[str | int]]]):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
+    ):
         """
         Fetch nodes and relationships filtered by specified attributes.
 
@@ -903,6 +910,9 @@ class NetworkXAdapter(GraphDBInterface):
             for node, data in self.graph.nodes(data=True)
             if all(data.get(attr) in values for attr, values in where_clauses)
         ]
+
+        if not include_edges:
+            return filtered_nodes, []
 
         # Filter edges where both source and target nodes satisfy the filters
         filtered_edges = [

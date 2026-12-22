@@ -183,6 +183,8 @@ class MemgraphAdapter(GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """
         Add multiple nodes to the database in a single operation.
@@ -1063,7 +1065,12 @@ class MemgraphAdapter(GraphDBInterface):
 
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         """
         Fetch nodes and relationships based on specified attribute filters.
 
@@ -1100,6 +1107,8 @@ class MemgraphAdapter(GraphDBInterface):
             )
             for record in result_nodes
         ]
+        if not include_edges:
+            return (nodes, [])
 
         query_edges = f"""
         MATCH (n)-[r]->(m)

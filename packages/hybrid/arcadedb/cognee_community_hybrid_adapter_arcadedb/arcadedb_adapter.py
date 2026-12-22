@@ -464,6 +464,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         if not nodes:
             return []
@@ -841,9 +843,15 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         edges = [(r["source"], r["target"], r["type"], r["properties"]) for r in edges_result]
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         if not attribute_filters:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         where_clauses_n = []
         where_clauses_m = []
@@ -860,7 +868,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
                 params[param_name] = normalized
 
         if not where_clauses_n:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         node_where = " AND ".join(where_clauses_n)
         edge_where = f"{' AND '.join(where_clauses_n)} AND {' AND '.join(where_clauses_m)}"
@@ -871,6 +880,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         )
         nodes = [(r["id"], r["properties"]) for r in result_nodes]
 
+        if not include_edges:
+            return (nodes, [])
         result_edges = await self._cypher_projection(
             f"MATCH (n)-[r]->(m) WHERE {edge_where} "
             "RETURN n.id AS source, m.id AS target, "

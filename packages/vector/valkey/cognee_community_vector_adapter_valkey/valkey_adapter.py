@@ -449,6 +449,8 @@ class ValkeyAdapter(VectorDBInterface):
         self,
         collection_name: str,
         data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
     ) -> list[dict[str, Any]]:
         """Retrieve data points by their IDs.
 
@@ -472,6 +474,8 @@ class ValkeyAdapter(VectorDBInterface):
                     payload_str = doc[0]["payload_data"]
                     try:
                         payload = json.loads(payload_str)
+                        if include_vector and isinstance(payload, dict):
+                            payload["vector"] = doc[0].get("vector")
                         results.append(payload)
                     except json.JSONDecodeError:
                         # Fallback to the document itself if payload parsing fails

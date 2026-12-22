@@ -371,7 +371,13 @@ class WeaviateAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
+    ):
         """
         Fetch data points from a specified collection based on their IDs.
 
@@ -394,11 +400,17 @@ class WeaviateAdapter(VectorDBInterface):
         await self.get_client()
         collection = await self.get_collection(collection_name)
         data_points = await collection.query.fetch_objects(
-            filters=Filter.by_id().contains_any(data_point_ids)
+            filters=Filter.by_id().contains_any(data_point_ids),
+            include_vector=include_vector,
         )
 
         for data_point in data_points.objects:
             data_point.payload = data_point.properties
+            if include_vector:
+                vector = data_point.vector
+                if isinstance(vector, dict):
+                    vector = vector.get("default")
+                data_point.payload = {**data_point.payload, "vector": vector}
             data_point.id = data_point.uuid
             del data_point.properties
 

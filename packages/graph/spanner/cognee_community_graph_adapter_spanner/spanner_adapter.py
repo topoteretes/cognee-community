@@ -204,8 +204,20 @@ class SpannerGraphAdapter(GraphDBInterface):
         nodes: list[tuple[str, dict[str, Any]]] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         if not nodes:
+            return
+
+        if replace:
+            # The batch INSERT below fails on an id that is already stored;
+            # add_node overwrites the stored properties.
+            for node in nodes:
+                if isinstance(node, DataPoint):
+                    await self.add_node(node)
+                else:
+                    await self.add_node(node[0], node[1])
             return
         database = self._get_database()
 
@@ -467,6 +479,8 @@ class SpannerGraphAdapter(GraphDBInterface):
     async def get_filtered_graph_data(
         self,
         attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
     ) -> tuple[
         list[tuple[str, dict[str, Any]]],
         list[tuple[str, str, str, dict[str, Any]]],
@@ -485,6 +499,8 @@ class SpannerGraphAdapter(GraphDBInterface):
             ):
                 filtered_ids.add(str(nid))
         filtered_nodes = [(nid, p) for nid, p in nodes if str(nid) in filtered_ids]
+        if not include_edges:
+            return filtered_nodes, []
         filtered_edges = [
             (s, t, r, p)
             for s, t, r, p in edges

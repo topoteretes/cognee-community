@@ -225,7 +225,11 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
         )
 
     async def retrieve(
-        self, collection_name: str, data_point_ids: list[str]
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
     ) -> list[dict[str, Any]]:
         """[VECTOR] Retrieve data points by their IDs."""
         try:
@@ -240,7 +244,8 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
 
             for data_id in data_point_ids:
                 # Query DuckDB for the specific data point
-                query = f"SELECT payload FROM {collection_name} WHERE id = $1"
+                columns = "payload, vector" if include_vector else "payload"
+                query = f"SELECT {columns} FROM {collection_name} WHERE id = $1"
                 result = await self._execute_query_one(query, [data_id])
 
                 if result:
@@ -248,6 +253,9 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
                     payload_str = result[0] if isinstance(result, list | tuple) else result
                     try:
                         payload = json.loads(payload_str)
+                        if include_vector and isinstance(payload, dict):
+                            vector = result[1]
+                            payload["vector"] = list(vector) if vector is not None else None
                         results.append(payload)
                     except (json.JSONDecodeError, TypeError):
                         # Fallback if payload parsing fails
@@ -515,6 +523,8 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[tuple[str, dict[str, Any]]] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """[GRAPH] Add multiple nodes to the graph."""
         raise NotImplementedError("Graph operations are not implemented for DuckDB adapter")
@@ -566,7 +576,10 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
         raise NotImplementedError("Graph operations are not implemented for DuckDB adapter")
 
     async def get_filtered_graph_data(
-        self, attribute_filters: List[Dict[str, List[Union[str, int]]]]
+        self,
+        attribute_filters: List[Dict[str, List[Union[str, int]]]],
+        *,
+        include_edges: bool = True,
     ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, str, str, Dict[str, Any]]]]:
         raise NotImplementedError("Graph operations are not implemented for DuckDB adapter")
 
