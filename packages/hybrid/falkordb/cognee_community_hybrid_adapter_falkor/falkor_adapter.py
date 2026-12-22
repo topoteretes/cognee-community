@@ -487,9 +487,16 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             - bool: Returns true if the collection exists, otherwise false.
         """
-        collections = self.driver.list_graphs()
-
-        return collection_name in collections
+        # A collection is the vector index on ``<label>.<attribute>_vector``, named
+        # ``<label>_<attribute>`` exactly as search() resolves it. cognee skips the
+        # collections this reports missing, so it has to agree with search().
+        label, separator, attribute_name = collection_name.partition("_")
+        if not separator:
+            return False
+        if self.graph_name not in self.driver.list_graphs():
+            return False
+        graph = self.driver.select_graph(self.graph_name)
+        return self.has_vector_index(graph, label, f"{attribute_name}_vector")
 
     async def create_data_points(self, collection_name: str, data_points: list[DataPoint]):
         """
@@ -919,15 +926,33 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         Returns:
         --------
 
-            Returns the result set containing the retrieved nodes or an empty list if not found.
+            The found nodes as ScoredResult (id, payload, score 0). The payload is the
+            node's properties without its embedding fields.
         """
+        results = []
+        for row in await self._retrieve_nodes(data_point_ids):
+            node = row[0] if row else None
+            properties = dict(getattr(node, "properties", None) or {})
+            if "id" not in properties:
+                continue
+            payload = {
+                key: value for key, value in properties.items() if not key.endswith("_vector")
+            }
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
+            )
+        return results
+
+    async def _retrieve_nodes(self, data_point_ids: list) -> list:
+        """The raw result set (one ``[node]`` row per match) for the given node ids."""
         result = await self.query(
             "MATCH (node) WHERE node.id IN $node_ids RETURN node",
             {
                 "node_ids": [str(data_point) for data_point in data_point_ids],
             },
         )
-        return result.result_set  # type: ignore
+        return result.result_set or []  # type: ignore
 
     async def extract_node(self, data_point_id: UUID) -> NodeData:
         """
@@ -943,8 +968,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             Returns the properties of the node if found, otherwise None.
         """
-        result = await self.retrieve([data_point_id])
-        if not result[0]:
+        result = await self._retrieve_nodes([data_point_id])
+        if not result or not result[0]:
             return None
 
         node = result[0][0]
@@ -968,7 +993,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             Returns the properties of the nodes in a list.
         """
-        return await self.retrieve(data_point_ids)
+        return await self._retrieve_nodes(data_point_ids)
 
     async def get_connections(self, node_id: UUID) -> list:
         """

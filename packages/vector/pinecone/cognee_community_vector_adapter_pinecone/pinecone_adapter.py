@@ -188,8 +188,16 @@ class PineconeAdapter(VectorDBInterface):
                 raise CollectionNotFoundError(message=f"Collection {collection_name} not found!")
 
             index = self.get_pinecone_index(collection_name)
-            results = index.fetch(ids=data_point_ids)
-            return results
+            response = index.fetch(ids=[str(data_id) for data_id in data_point_ids])
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            return [
+                ScoredResult(
+                    id=parse_id(vector_id),
+                    payload={**(vector.metadata or {}), "id": parse_id(vector_id)},
+                    score=0,
+                )
+                for vector_id, vector in (response.vectors or {}).items()
+            ]
         except Exception as e:
             logger.error("Error retrieving data points: %s", str(e))
             raise e

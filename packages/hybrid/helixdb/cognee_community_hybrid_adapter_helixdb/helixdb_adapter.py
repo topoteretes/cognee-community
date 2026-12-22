@@ -961,7 +961,10 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
             if collection_name and node_type:
                 if not collection_name.startswith(f"{node_type}_"):
                     continue
-            results.append(node)
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(node.get("id", dp_id))), payload=node, score=0)
+            )
         return results
 
     async def delete_data_points(self, collection_name: str, data_point_ids: list[UUID]) -> None:

@@ -1093,10 +1093,13 @@ class MemgraphAdapter(GraphDBInterface):
 
         where_clause = " AND ".join(where_clauses)
 
+        # Nodes and edge ends are identified by the cognee ``id`` property, as cognee's own
+        # adapters and get_neighborhood() do; callers pass these ids straight back in.
+
         query_nodes = f"""
         MATCH (n)
         WHERE {where_clause}
-        RETURN ID(n) AS id, labels(n) AS labels, properties(n) AS properties
+        RETURN n.id AS id, labels(n) AS labels, properties(n) AS properties
         """
         result_nodes = await self.query(query_nodes)
 
@@ -1113,7 +1116,7 @@ class MemgraphAdapter(GraphDBInterface):
         query_edges = f"""
         MATCH (n)-[r]->(m)
         WHERE {where_clause} AND {where_clause.replace("n.", "m.")}
-        RETURN ID(n) AS source, ID(m) AS target, TYPE(r) AS type, properties(r) AS properties
+        RETURN n.id AS source, m.id AS target, TYPE(r) AS type, properties(r) AS properties
         """
         result_edges = await self.query(query_edges)
 

@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -236,15 +237,20 @@ class TestOpenGaussAdapter:
     async def test_retrieve_by_ids(self, adapter):
         """Test retrieving data points by IDs"""
         mock_cursor = adapter._get_cursor.return_value
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
         mock_cursor.fetchall.return_value = [
-            {"id": "1", "text": "Doc 1", "metadata": "{}"},
-            {"id": "2", "text": "Doc 2", "metadata": "{}"},
+            {"id": first, "text": "Doc 1", "metadata": "{}"},
+            {"id": second, "text": "Doc 2", "metadata": "{}"},
         ]
 
-        results = await adapter.retrieve(collection_name="test_table", data_point_ids=["1", "2"])
+        results = await adapter.retrieve(
+            collection_name="test_table", data_point_ids=[first, second]
+        )
 
+        # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
         assert len(results) == 2
-        assert results[0]["id"] == "1"
+        assert str(results[0].id) == first
+        assert results[0].payload["text"] == "Doc 1"
 
     @pytest.mark.asyncio
     async def test_retrieve_empty_ids(self, adapter):

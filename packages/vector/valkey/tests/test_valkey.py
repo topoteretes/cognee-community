@@ -237,12 +237,12 @@ async def test_retrieve_data_points(valkey_client_and_engine):
     results = await vector_engine.retrieve(collection, [id_1])
     print(f"TestLog: retrieve: {results}")
     assert len(results) == 1
-    assert [r["id"] for r in results] == [str(id_1)]
+    assert [str(r.id) for r in results] == [str(id_1)]
 
     # Retrieve data points again
     results = await vector_engine.retrieve(collection, [id_1, id_2])
     assert len(results) == 2
-    assert [r["id"] for r in results] == [str(id_1), str(id_2)]
+    assert [str(r.id) for r in results] == [str(id_1), str(id_2)]
 
 
 async def test_prune_removes_all_collections(valkey_client_and_engine):

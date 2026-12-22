@@ -14,6 +14,7 @@ from cognee.infrastructure.databases.vector.exceptions import (
 from cognee.infrastructure.databases.vector.models.ScoredResult import ScoredResult
 from cognee.infrastructure.databases.vector.vector_db_interface import VectorDBInterface
 from cognee.infrastructure.engine import DataPoint
+from cognee.infrastructure.engine.utils import parse_id
 from cognee.shared.logging_utils import get_logger
 
 
@@ -230,7 +231,7 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
         data_point_ids: list[str],
         *,
         include_vector: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[ScoredResult]:
         """[VECTOR] Retrieve data points by their IDs."""
         try:
             if not await self.has_collection(collection_name):
@@ -253,14 +254,17 @@ class DuckDBAdapter(VectorDBInterface, GraphDBInterface):
                     payload_str = result[0] if isinstance(result, list | tuple) else result
                     try:
                         payload = json.loads(payload_str)
-                        if include_vector and isinstance(payload, dict):
-                            vector = result[1]
-                            payload["vector"] = list(vector) if vector is not None else None
-                        results.append(payload)
                     except (json.JSONDecodeError, TypeError):
                         # Fallback if payload parsing fails
                         logger.warning(f"Failed to parse payload for data point {data_id}")
-                        results.append({"id": data_id, "error": "Failed to parse payload"})
+                        payload = {"id": str(data_id), "error": "Failed to parse payload"}
+                    if include_vector and isinstance(payload, dict):
+                        vector = result[1]
+                        payload["vector"] = list(vector) if vector is not None else None
+                    # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+                    results.append(
+                        ScoredResult(id=parse_id(str(data_id)), payload=payload, score=0)
+                    )
 
             return results
 

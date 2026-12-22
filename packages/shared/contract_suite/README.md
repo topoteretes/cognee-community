@@ -37,6 +37,23 @@ It is not published to PyPI and has no dependencies beyond `cognee` itself
 - `FakeEmbeddingEngine.embed_text` returns cognee's `EmbeddingResult` (1.6.5),
   which the embedding gateway requires for its token accounting.
 
+## What the suite cannot check
+
+The suite binds signatures; it does not run an adapter against cognee's
+pipelines. Three behaviours broke `remember()` / `recall()` on cognee 1.6.17
+while every signature check passed, and need a live run to catch:
+
+- `retrieve()` must return rows with `.id` and `.payload` (`ScoredResult`).
+  Every cognify run reads `row.id` off them (`find_indexed_chunks`); an adapter
+  returning dicts or driver rows fails `remember()`.
+- `has_collection()` must agree with `search()`. Retrieval skips the
+  collections `existing_collections()` (by default `has_collection()`) reports
+  missing, so a wrong `False` makes `recall()` return nothing.
+- `get_filtered_graph_data()` must return the cognee `id` of each node and
+  match filter values given as strings. Conflict review passes those ids back
+  into `get_neighborhood()` and filters by `{"id": [...]}`; a mismatch makes it
+  silently record no conflicts.
+
 ## How adapter packages use it
 
 Each package's `tests/conftest.py` adds this directory's parent to

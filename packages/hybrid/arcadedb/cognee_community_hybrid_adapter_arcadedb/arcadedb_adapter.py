@@ -1181,10 +1181,28 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
 
     async def retrieve(self, collection_name: str, data_point_ids: list[str]):
         """Retrieve data points by their IDs."""
-        return await self._cypher(
+        rows = await self._cypher(
             "MATCH (node) WHERE node.id IN $node_ids RETURN node",
             {"node_ids": [str(dp_id) for dp_id in data_point_ids]},
         )
+        results = []
+        for row in rows:
+            # Bolt rows are the node's properties; HTTP rows nest them under "node".
+            properties = row
+            if "id" not in properties and isinstance(row.get("node"), dict):
+                properties = row["node"]
+            if properties.get("id") is None:
+                continue
+            payload = {
+                key: value
+                for key, value in properties.items()
+                if not key.startswith("@") and not key.endswith("_vector")
+            }
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
+            )
+        return results
 
     async def search(
         self,

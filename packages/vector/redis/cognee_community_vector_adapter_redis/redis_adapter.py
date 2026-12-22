@@ -331,9 +331,7 @@ class RedisAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(
-        self, collection_name: str, data_point_ids: list[str]
-    ) -> list[dict[str, Any]]:
+    async def retrieve(self, collection_name: str, data_point_ids: list[str]) -> list[ScoredResult]:
         """Retrieve data points by their IDs.
 
         Args:
@@ -341,7 +339,7 @@ class RedisAdapter(VectorDBInterface):
             data_point_ids: List of data point IDs to retrieve.
 
         Returns:
-            List of retrieved data point payloads.
+            The found rows as ScoredResult (id, payload, score 0).
         """
         index = self._get_index(collection_name)
         try:
@@ -357,7 +355,14 @@ class RedisAdapter(VectorDBInterface):
                             payload = json.loads(payload)
                         except json.JSONDecodeError:
                             pass
-                    results.append(payload if isinstance(payload, dict) else doc)
+                    # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+                    results.append(
+                        ScoredResult(
+                            id=parse_id(str(data_id)),
+                            payload=payload if isinstance(payload, dict) else doc,
+                            score=0,
+                        )
+                    )
 
             return results
 

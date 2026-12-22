@@ -172,9 +172,7 @@ class SingleStoreAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(
-        self, collection_name: str, data_point_ids: list[str]
-    ) -> list[dict[str, Any]]:
+    async def retrieve(self, collection_name: str, data_point_ids: list[str]) -> list[ScoredResult]:
         if not data_point_ids or not await self.has_collection(collection_name):
             return []
 
@@ -191,8 +189,9 @@ class SingleStoreAdapter(VectorDBInterface):
         payload_by_id = {
             str(row["id"]): self._payload_with_id(row["payload"], str(row["id"])) for row in rows
         }
+        # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
         return [
-            payload_by_id[str(data_id)]
+            ScoredResult(id=parse_id(str(data_id)), payload=payload_by_id[str(data_id)], score=0)
             for data_id in data_point_ids
             if str(data_id) in payload_by_id
         ]

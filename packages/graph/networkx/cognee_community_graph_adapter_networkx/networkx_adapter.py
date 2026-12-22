@@ -760,6 +760,9 @@ class NetworkXAdapter(GraphDBInterface):
         visited = set()
         frontier = set()
         for seed in node_ids:
+            # The loaded graph is keyed by UUID, while cognee passes ids as strings.
+            if not self.graph.has_node(seed):
+                seed = parse_id(str(seed))
             if self.graph.has_node(seed):
                 visited.add(seed)
                 frontier.add(seed)
@@ -900,15 +903,21 @@ class NetworkXAdapter(GraphDBInterface):
             A tuple containing filtered nodes and edges based on the specified attributes.
         """
         # Create filters for nodes based on the attribute filters
+        # Values compare as text: the graph holds ids as UUID objects, while cognee
+        # filters by the string ids it read back (``{"id": [...]}``).
         where_clauses = []
         for attribute, values in attribute_filters[0].items():
-            where_clauses.append((attribute, values))
+            where_clauses.append((attribute, {str(value) for value in values}))
+
+        def matches(data) -> bool:
+            return all(
+                data.get(attr) is not None and str(data.get(attr)) in values
+                for attr, values in where_clauses
+            )
 
         # Filter nodes
         filtered_nodes = [
-            (node, data)
-            for node, data in self.graph.nodes(data=True)
-            if all(data.get(attr) in values for attr, values in where_clauses)
+            (node, data) for node, data in self.graph.nodes(data=True) if matches(data)
         ]
 
         if not include_edges:
@@ -918,12 +927,7 @@ class NetworkXAdapter(GraphDBInterface):
         filtered_edges = [
             (source, target, data.get("relationship_type", "UNKNOWN"), data)
             for source, target, data in self.graph.edges(data=True)
-            if (
-                all(self.graph.nodes[source].get(attr) in values for attr, values in where_clauses)
-                and all(
-                    self.graph.nodes[target].get(attr) in values for attr, values in where_clauses
-                )
-            )
+            if matches(self.graph.nodes[source]) and matches(self.graph.nodes[target])
         ]
 
         return filtered_nodes, filtered_edges

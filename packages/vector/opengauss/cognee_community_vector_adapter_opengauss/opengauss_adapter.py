@@ -11,6 +11,7 @@ from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
 )
 from cognee.infrastructure.databases.vector.models.ScoredResult import ScoredResult
 from cognee.infrastructure.engine import DataPoint
+from cognee.infrastructure.engine.utils import parse_id
 from cognee.shared.logging_utils import get_logger
 from psycopg2.extras import RealDictCursor
 
@@ -352,7 +353,7 @@ class OpenGaussAdapter(VectorDBInterface):
         self,
         collection_name: str,
         data_point_ids: list[str],
-    ) -> list[dict[str, Any]]:
+    ) -> list[ScoredResult]:
         """Look up data points by their IDs."""
         if not data_point_ids:
             return []
@@ -363,7 +364,22 @@ class OpenGaussAdapter(VectorDBInterface):
                 f"SELECT id, text, metadata, vector FROM {collection_name} WHERE id = ANY(%s);",
                 (data_point_ids,),
             )
-            return [dict(row) for row in cursor.fetchall()]
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results = []
+            for row in cursor.fetchall():
+                row = dict(row)
+                results.append(
+                    ScoredResult(
+                        id=parse_id(str(row["id"])),
+                        payload={
+                            "id": str(row["id"]),
+                            "text": row.get("text"),
+                            "metadata": row.get("metadata"),
+                        },
+                        score=0,
+                    )
+                )
+            return results
         except Exception as e:
             logger.error(f"Failed to retrieve data points ({collection_name}): {e}")
             raise
