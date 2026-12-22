@@ -7,7 +7,7 @@ requires-python = ">=3.10,<3.15"
 dependencies = [
     # Orphan cleanup scoped per staging table first shipped in cognee 1.6.1. This
     # source loads three tables under one document tag, so it needs that scoping.
-    "cognee>=1.6.1,<2",
+    "cognee>=1.6.17,<2",
     "dlt[sqlalchemy]>=1.9.0,<2",
 ]
 

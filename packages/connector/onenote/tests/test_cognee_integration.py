@@ -278,7 +278,7 @@ async def test_final_page_deletion_physically_clears_owned_stores(persistent_env
         assert all(rows == [] for rows in vectors_after.values()), vectors_after
 
     db = get_relational_config()
-    staging = f"{db.db_path}/dlt_database_{DATASET}__{DATASET}"
+    staging = f"{db.db_path}/dlt_database_{dataset.id.hex}__{DATASET}"
     with sqlite3.connect(staging) as connection:
         tables = [
             r[0]
@@ -310,7 +310,7 @@ async def test_bulk_deletion_resumes_without_publishing_partial_cleanup(persiste
     assert original_vectors["DocumentChunk_text"]
 
     db = get_relational_config()
-    staging = f"{db.db_path}/dlt_database_{DATASET}__{DATASET}"
+    staging = f"{db.db_path}/dlt_database_{dataset.id.hex}__{DATASET}"
     fake.pages.clear()
     for run in range(3):
         # Each call constructs a new resource and HTTP client. DLT's persisted

@@ -143,8 +143,7 @@ async def _dlt_sourced_data(dataset_name: str):
     return [
         d
         for d in all_data
-        if isinstance(d.external_metadata, dict)
-        and d.external_metadata.get("source") == "google_drive"
+        if isinstance(d.system_metadata, dict) and d.system_metadata.get("source") == "google_drive"
     ]
 
 
@@ -187,7 +186,7 @@ async def test_incremental_resync_and_deletion_propagate(clean_environment, monk
 
     initial_data = await _dlt_sourced_data(DATASET_NAME)
     assert len(initial_data) == 3
-    initial_ids_by_file = {d.external_metadata["external_id"]: d.id for d in initial_data}
+    initial_ids_by_file = {d.system_metadata["external_id"]: d.id for d in initial_data}
     assert set(initial_ids_by_file) == {"fileA", "fileB", "fileC"}
 
     # Document rows are tagged source="google_drive" (not "dlt"), so is_dlt_sourced()
@@ -196,7 +195,7 @@ async def test_incremental_resync_and_deletion_propagate(clean_environment, monk
     # ingest but contribute nothing to the graph.
     from cognee.tasks.ingestion.dlt_utils import is_dlt_sourced
 
-    assert all(not is_dlt_sourced(d.external_metadata) for d in initial_data)
+    assert all(not is_dlt_sourced(d.system_metadata) for d in initial_data)
 
     # --- Incremental run: fileA content changes, fileB is deleted from Drive,
     # and fileC is left untouched (not in the change feed).
@@ -219,7 +218,7 @@ async def test_incremental_resync_and_deletion_propagate(clean_environment, monk
     await _remember_drive()
 
     final_data = await _dlt_sourced_data(DATASET_NAME)
-    final_by_file = {d.external_metadata["external_id"]: d for d in final_data}
+    final_by_file = {d.system_metadata["external_id"]: d for d in final_data}
 
     # fileB was removed from Drive -> forgotten via orphan_cleanup.
     assert "fileB" not in final_by_file

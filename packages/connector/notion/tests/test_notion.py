@@ -205,15 +205,16 @@ def test_build_document_data_item_tags_source():
             "content": "body text",
         },
         content_hash="abc123",
+        table_name="notion_pages",
     )
     data_id = uuid5(NAMESPACE_OID, "p1")
 
     item = _build_document_data_item(row, data_id, "notion")
 
     # source="notion" (not "dlt") is what routes the page through normal cognify.
-    assert item.external_metadata["source"] == "notion"
-    assert item.external_metadata["url"] == "https://notion.so/p1"
-    assert item.external_metadata["external_id"] == "p1"
+    assert item.system_metadata["source"] == "notion"
+    assert item.system_metadata["url"] == "https://notion.so/p1"
+    assert item.system_metadata["external_id"] == "p1"
     assert item.data_id == data_id
     assert item.data.startswith("# My Page")
     assert "body text" in item.data

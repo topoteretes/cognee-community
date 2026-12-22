@@ -7,7 +7,7 @@ requires-python = ">=3.10,<3.15"
 dependencies = [
     # Requires table-scoped document cleanup (DOCUMENT_SYNC_VERSION),
     # PIPELINE_SCOPE_ATTR and guarded_rows; tested against cognee 1.6.3.
-    "cognee>=1.6.3,<2",
+    "cognee>=1.6.17,<2",
     "dlt[sqlalchemy]>=1.9.0,<2",
     "dropbox>=12.0.0,<13",
 ]

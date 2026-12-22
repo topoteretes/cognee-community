@@ -9,7 +9,7 @@ dependencies = [
     # DOCUMENT_SYNC_VERSION 2) and, for the optional Stripe Connect integration
     # in register.py, the OAuthIntegration resource-picker contract and the
     # provider-neutral run_sync, all present in cognee 1.6.4.
-    "cognee>=1.6.4,<2",
+    "cognee>=1.6.17,<2",
     "dlt[sqlalchemy]>=1.9.0,<2",
     # The client library the dlt verified Stripe source is built on.
     "stripe>=16,<17",

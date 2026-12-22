@@ -96,7 +96,13 @@ async def clean_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(LLMGateway, "acreate_structured_output", _mock_structured_output)
 
     async def _mock_embed_text(self, text):
-        return [[0.0] * self.get_vector_size() for _ in text]
+        from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
+            EmbeddingResult,
+        )
+
+        # cognee >= 1.6.5 reads the token count off the result.
+        vectors = [[0.0] * self.get_vector_size() for _ in text]
+        return EmbeddingResult(vectors, tokens=0)
 
     monkeypatch.setattr(LiteLLMEmbeddingEngine, "embed_text", _mock_embed_text)
 
@@ -184,7 +190,13 @@ async def test_example_runs_without_live_credentials(clean_environment, monkeypa
         monkeypatch.setattr(add_data_points_module, name, function)
 
     async def _constant_embed_text(self, text):
-        return [[1.0] * self.get_vector_size() for _ in text]
+        from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
+            EmbeddingResult,
+        )
+
+        # cognee >= 1.6.5 reads the token count off the result.
+        vectors = [[1.0] * self.get_vector_size() for _ in text]
+        return EmbeddingResult(vectors, tokens=0)
 
     monkeypatch.setattr(LiteLLMEmbeddingEngine, "embed_text", _constant_embed_text)
     monkeypatch.setenv("LLM_API_KEY", "test-key")

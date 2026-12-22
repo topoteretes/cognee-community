@@ -16,7 +16,7 @@ uv pip install cognee-community-connector-shortcut
 cd packages/connector/shortcut && uv sync --all-extras
 ```
 
-The package needs `cognee>=1.6.2,<2`: document-mode routing, the table-scoped orphan
+The package needs `cognee>=1.6.17,<2`: document-mode routing, the table-scoped orphan
 cleanup, `PIPELINE_SCOPE_ATTR` and `guarded_rows` all ship in cognee 1.6.2. The tests pass on
 1.6.2 and 1.6.4.
 
