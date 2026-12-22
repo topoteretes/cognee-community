@@ -5,7 +5,7 @@ description = "Contentful data-source connector for Cognee with incremental sync
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "cognee>=1.6.17,<2",
+    "cognee>=1.6.3,<2",
     "dlt[sqlalchemy]>=1.30,<2",
     "httpx>=0.28.1",
 ]

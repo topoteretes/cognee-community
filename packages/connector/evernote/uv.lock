@@ -639,7 +639,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cognee", specifier = ">=1.6.17,<2" },
+    { name = "cognee", specifier = ">=1.6.3,<2" },
     { name = "dlt", extras = ["sqlalchemy"], specifier = ">=1.9.0,<2" },
     { name = "evernote-plus", specifier = "==1.28.1.dev2" },
     { name = "httpx", specifier = ">=0.27,<1" },

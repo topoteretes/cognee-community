@@ -9,6 +9,7 @@ import importlib
 import math
 import re
 import sqlite3
+from pathlib import Path
 from unittest.mock import patch
 
 import cognee
@@ -180,6 +181,13 @@ def model_calls():
     return patch.object(gateway_module.LLMGateway, "acreate_structured_output", side_effect=output)
 
 
+def _staging_path(db, dataset) -> str:
+    """The dataset's dlt staging file: named by dataset id from cognee 1.6.13, by name before."""
+    by_id = Path(db.db_path) / f"dlt_database_{dataset.id.hex}__{DATASET}"
+    by_name = Path(db.db_path) / f"dlt_database_{DATASET}__{DATASET}"
+    return str(by_id if by_id.exists() else by_name)
+
+
 async def records_and_dataset():
     from cognee.modules.data.methods import get_authorized_existing_datasets
     from cognee.modules.data.methods.get_dataset_data import get_dataset_data
@@ -278,7 +286,7 @@ async def test_final_page_deletion_physically_clears_owned_stores(persistent_env
         assert all(rows == [] for rows in vectors_after.values()), vectors_after
 
     db = get_relational_config()
-    staging = f"{db.db_path}/dlt_database_{dataset.id.hex}__{DATASET}"
+    staging = _staging_path(db, dataset)
     with sqlite3.connect(staging) as connection:
         tables = [
             r[0]
@@ -310,7 +318,7 @@ async def test_bulk_deletion_resumes_without_publishing_partial_cleanup(persiste
     assert original_vectors["DocumentChunk_text"]
 
     db = get_relational_config()
-    staging = f"{db.db_path}/dlt_database_{dataset.id.hex}__{DATASET}"
+    staging = _staging_path(db, dataset)
     fake.pages.clear()
     for run in range(3):
         # Each call constructs a new resource and HTTP client. DLT's persisted

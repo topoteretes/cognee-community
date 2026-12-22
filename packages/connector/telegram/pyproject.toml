@@ -7,7 +7,7 @@ requires-python = ">=3.10,<3.14"
 dependencies = [
     # >=1.6.3: cognee 1.4 skips orphan cleanup when a table's last row is deleted, so the
     # final deleted record was never forgotten; 1.6 handles the empty table (verified end to end).
-    "cognee>=1.6.17,<2",
+    "cognee>=1.6.3,<2",
     "dlt[sqlalchemy]>=1.9.0,<2",
 ]
 

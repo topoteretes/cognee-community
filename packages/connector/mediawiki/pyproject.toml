@@ -7,7 +7,7 @@ requires-python = ">=3.10,<3.15"
 dependencies = [
     # Requires cognee's document-mode with per-row node sets and pipeline
     # scoping (dlt_utils.DOCUMENT_SYNC_VERSION >= 2), first shipped in 1.6.3.
-    "cognee>=1.6.17,<2",
+    "cognee>=1.6.3,<2",
     "dlt[sqlalchemy]>=1.9.0,<2",
     # Transport. Already a core cognee dependency; declared because it is
     # imported directly.

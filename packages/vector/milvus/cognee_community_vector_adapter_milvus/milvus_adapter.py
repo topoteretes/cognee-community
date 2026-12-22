@@ -330,12 +330,18 @@ class MilvusAdapter(VectorDBInterface):
         --------
             List[ScoredResult]: The found rows (id, payload, score 0).
         """
+        if not data_point_ids or not await self.has_collection(collection_name):
+            return []
+
         client = self.get_milvus_client()
 
         try:
+            # A query fails on a collection that is not loaded, and cognee reads by
+            # id during every cognify run, before any search has loaded it.
+            client.load_collection(collection_name)
             results = client.get(
                 collection_name=collection_name,
-                ids=data_point_ids,
+                ids=[str(data_point_id) for data_point_id in data_point_ids],
                 output_fields=["id", "text", "metadata"],
             )
 

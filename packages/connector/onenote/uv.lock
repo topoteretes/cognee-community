@@ -749,7 +749,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.13,<5" },
-    { name = "cognee", specifier = ">=1.6.17,<2" },
+    { name = "cognee", specifier = ">=1.6.3,<2" },
     { name = "dlt", extras = ["sqlalchemy"], specifier = ">=1.16,<2" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "msal", marker = "extra == 'auth'", specifier = ">=1.39,<2" },

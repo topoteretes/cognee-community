@@ -75,12 +75,14 @@ async def clean_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(LLMGateway, "acreate_structured_output", _mock_structured_output)
 
     async def _mock_embed_text(self, text):
-        from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
-            EmbeddingResult,
-        )
-
-        # cognee >= 1.6.5 reads the token count off the result.
         vectors = [[0.0] * self.get_vector_size() for _ in text]
+        try:
+            # cognee >= 1.6.5 reads the token count off the result.
+            from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
+                EmbeddingResult,
+            )
+        except ImportError:
+            return vectors
         return EmbeddingResult(vectors, tokens=0)
 
     monkeypatch.setattr(LiteLLMEmbeddingEngine, "embed_text", _mock_embed_text)

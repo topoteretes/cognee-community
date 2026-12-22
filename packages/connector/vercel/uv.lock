@@ -849,7 +849,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cognee", specifier = ">=1.6.17,<2" },
+    { name = "cognee", specifier = ">=1.6.1,<2" },
     { name = "dlt", extras = ["sqlalchemy"], specifier = ">=1.9.0,<2" },
 ]
 
