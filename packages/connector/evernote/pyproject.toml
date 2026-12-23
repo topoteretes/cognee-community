@@ -13,7 +13,7 @@ dependencies = [
 readme = "README.md"
 
 [dependency-groups]
-dev = ["pytest>=8,<9", "pytest-asyncio>=1,<2", "ruff>=0.13,<1"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.13,<1"]
 
 [build-system]
 requires = ["hatchling"]
