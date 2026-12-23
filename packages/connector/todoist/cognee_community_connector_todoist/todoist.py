@@ -92,7 +92,7 @@ def _tasks_resource(result: SyncResult) -> DltResource:
             "content": {"data_type": "text"},
             "project_id": {"data_type": "text"},
             "source": {"data_type": "text"},
-            "_deleted": {"data_type": "bool"},
+            "_deleted": {"data_type": "bool", "hard_delete": True},
         },
     )
     def _gen():
@@ -123,7 +123,7 @@ def _projects_resource(result: SyncResult) -> DltResource:
             "id": {"data_type": "text"},
             "content": {"data_type": "text"},
             "source": {"data_type": "text"},
-            "_deleted": {"data_type": "bool"},
+            "_deleted": {"data_type": "bool", "hard_delete": True},
         },
     )
     def _gen():
@@ -153,7 +153,7 @@ def _comments_resource(result: SyncResult) -> DltResource:
             "content": {"data_type": "text"},
             "task_id": {"data_type": "text"},
             "source": {"data_type": "text"},
-            "_deleted": {"data_type": "bool"},
+            "_deleted": {"data_type": "bool", "hard_delete": True},
         },
     )
     def _gen():

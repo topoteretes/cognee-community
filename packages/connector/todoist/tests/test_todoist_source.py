@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock, patch
 
+import pytest
+
 from cognee_community_connector_todoist import todoist_source
 from cognee_community_connector_todoist.client import SyncResult
 from cognee_community_connector_todoist.todoist import (
@@ -204,3 +206,63 @@ class TestCommentsResource:
         assert row["task_id"] == "task:123"
         assert row["source"] == DOCUMENT_SOURCE_ATTR
         assert row["_deleted"] is False
+
+
+class TestHardDeleteWiring:
+    """The ``_deleted`` column must carry dlt's ``hard_delete`` hint.
+
+    A ``merge`` disposition only removes a row when the marker column is
+    declared with ``hard_delete``; without it the tombstone is merged and
+    its content nulled, but the record survives in the destination and
+    cognee's orphan cleanup never purges it.
+    """
+
+    @pytest.mark.parametrize(
+        "resource_factory",
+        [_tasks_resource, _projects_resource, _comments_resource],
+        ids=["tasks", "projects", "comments"],
+    )
+    def test_deleted_column_is_declared_hard_delete(self, resource_factory):
+        resource = resource_factory(_empty_result())
+
+        schema = resource.compute_table_schema()
+        write_disposition = schema.get("write_disposition")
+        if isinstance(write_disposition, dict):  # dlt may normalize to a config dict
+            write_disposition = write_disposition.get("disposition")
+        assert write_disposition == "merge"
+
+        columns = schema["columns"]
+        assert columns["id"].get("primary_key") is True
+        assert columns["_deleted"].get("hard_delete") is True
+
+    def test_e2e_dlt_merge_hard_delete_removes_deleted_task(self, tmp_path):
+        """Drive a real dlt merge into sqlite and prove a tombstone row is
+        physically removed from the destination, not just emptied."""
+        dlt = pytest.importorskip("dlt")
+        pytest.importorskip("sqlalchemy")
+
+        pipelines_dir = str(tmp_path / "dlt_pipelines")
+        db_path = tmp_path / "todoist.db"
+
+        def sync(result):
+            pipeline = dlt.pipeline(
+                pipeline_name="todoist_e2e_test",
+                destination=dlt.destinations.sqlalchemy(f"sqlite:///{db_path}"),
+                dataset_name="todoist_e2e",
+                pipelines_dir=pipelines_dir,
+            )
+            with patch(
+                "cognee_community_connector_todoist.todoist.TodoistSyncClient"
+            ) as mock_client_class:
+                mock_client_class.return_value.sync.return_value = result
+                pipeline.run(todoist_source(api_token="test-token"))
+            with pipeline.sql_client() as client:
+                rows = client.execute_sql("SELECT id FROM tasks ORDER BY id")
+            return [row[0] for row in rows]
+
+        # Run 1 - the task is loaded.
+        assert sync(_empty_result(items=[make_task(id="123")])) == ["task:123"]
+
+        # Run 2 - upstream deletion emits a tombstone; hard_delete must
+        # physically remove the row, leaving nothing behind.
+        assert sync(_empty_result(deleted_task_ids=["123"])) == []
