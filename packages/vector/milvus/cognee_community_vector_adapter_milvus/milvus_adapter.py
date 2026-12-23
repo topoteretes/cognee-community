@@ -11,6 +11,7 @@ from cognee.infrastructure.databases.vector.vector_db_interface import (
     VectorDBInterface,
 )
 from cognee.infrastructure.engine import DataPoint
+from cognee.infrastructure.engine.utils import parse_id
 from cognee.infrastructure.files.storage import get_file_storage
 from cognee.shared.logging_utils import get_logger
 from pymilvus import MilvusClient
@@ -316,9 +317,14 @@ class MilvusAdapter(VectorDBInterface):
             collection_name=f"{index_name}_{field_name}", data_points=data_points
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]) -> list[DataPoint]:
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ) -> list[ScoredResult]:
         """
         Retrieve data points by their IDs.
+
+        With ``include_vector`` each payload also carries the stored embedding under
+        ``"vector"``.
 
         Parameters:
         -----------
@@ -327,28 +333,41 @@ class MilvusAdapter(VectorDBInterface):
 
         Returns:
         --------
-            List[DataPoint]: List of retrieved data points.
+            List[ScoredResult]: The found rows (id, payload, score 0).
         """
+        if not data_point_ids or not await self.has_collection(collection_name):
+            return []
+
         client = self.get_milvus_client()
 
         try:
+            # A query fails on a collection that is not loaded, and cognee reads by
+            # id during every cognify run, before any search has loaded it.
+            client.load_collection(collection_name)
             results = client.get(
                 collection_name=collection_name,
-                ids=data_point_ids,
-                output_fields=["id", "vector", "text", "metadata"],
+                ids=[str(data_point_id) for data_point_id in data_point_ids],
+                output_fields=["id", "text", "metadata"] + (["vector"] if include_vector else []),
             )
 
-            data_points = []
-            for result in results:
-                data_point = DataPoint(
-                    id=result["id"],
-                    text=result["text"],
-                    vector=result["vector"],
-                    metadata=result["metadata"],
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            return [
+                ScoredResult(
+                    id=parse_id(str(result["id"])),
+                    payload={
+                        "id": str(result["id"]),
+                        "text": result["text"],
+                        "metadata": result["metadata"],
+                        **(
+                            {"vector": [float(value) for value in result["vector"]]}
+                            if include_vector and result.get("vector") is not None
+                            else {}
+                        ),
+                    },
+                    score=0,
                 )
-                data_points.append(data_point)
-
-            return data_points
+                for result in results
+            ]
         except Exception as e:
             logger.error(f"Error retrieving data points from collection {collection_name}: {e}")
             raise

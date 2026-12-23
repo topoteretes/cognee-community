@@ -183,6 +183,8 @@ class MemgraphAdapter(GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """
         Add multiple nodes to the database in a single operation.
@@ -1063,7 +1065,12 @@ class MemgraphAdapter(GraphDBInterface):
 
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         """
         Fetch nodes and relationships based on specified attribute filters.
 
@@ -1086,10 +1093,13 @@ class MemgraphAdapter(GraphDBInterface):
 
         where_clause = " AND ".join(where_clauses)
 
+        # Nodes and edge ends are identified by the cognee ``id`` property, as cognee's own
+        # adapters and get_neighborhood() do; callers pass these ids straight back in.
+
         query_nodes = f"""
         MATCH (n)
         WHERE {where_clause}
-        RETURN ID(n) AS id, labels(n) AS labels, properties(n) AS properties
+        RETURN n.id AS id, labels(n) AS labels, properties(n) AS properties
         """
         result_nodes = await self.query(query_nodes)
 
@@ -1100,11 +1110,13 @@ class MemgraphAdapter(GraphDBInterface):
             )
             for record in result_nodes
         ]
+        if not include_edges:
+            return (nodes, [])
 
         query_edges = f"""
         MATCH (n)-[r]->(m)
         WHERE {where_clause} AND {where_clause.replace("n.", "m.")}
-        RETURN ID(n) AS source, ID(m) AS target, TYPE(r) AS type, properties(r) AS properties
+        RETURN n.id AS source, m.id AS target, TYPE(r) AS type, properties(r) AS properties
         """
         result_edges = await self.query(query_edges)
 

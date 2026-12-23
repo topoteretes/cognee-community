@@ -487,9 +487,16 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             - bool: Returns true if the collection exists, otherwise false.
         """
-        collections = self.driver.list_graphs()
-
-        return collection_name in collections
+        # A collection is the vector index on ``<label>.<attribute>_vector``, named
+        # ``<label>_<attribute>`` exactly as search() resolves it. cognee skips the
+        # collections this reports missing, so it has to agree with search().
+        label, separator, attribute_name = collection_name.partition("_")
+        if not separator:
+            return False
+        if self.graph_name not in self.driver.list_graphs():
+            return False
+        graph = self.driver.select_graph(self.graph_name)
+        return self.has_vector_index(graph, label, f"{attribute_name}_vector")
 
     async def create_data_points(self, collection_name: str, data_points: list[DataPoint]):
         """
@@ -533,6 +540,64 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             query, params = await self.create_data_point_query(data_point, vectorized_data)
             await self.query(query, params)
+
+    async def delete_collection(self, collection_name: str) -> None:
+        """Drop a collection's vectors; a collection that does not exist is not an error.
+
+        A collection ``<label>_<attribute>`` is the vector index on
+        ``<label>.<attribute>_vector``. The index is dropped and the vector property
+        removed from the label's nodes. The nodes themselves stay: they are graph
+        nodes too, and this graph is the dataset's knowledge graph.
+        """
+        label, separator, attribute_name = collection_name.partition("_")
+        if not separator or not label.isidentifier() or not attribute_name.isidentifier():
+            return
+        if self.graph_name not in self.driver.list_graphs():
+            return
+        graph = self.driver.select_graph(self.graph_name)
+        vector_property = f"{attribute_name}_vector"
+        if not self.has_vector_index(graph, label, vector_property):
+            return
+        graph.drop_node_vector_index(label, vector_property)
+        await self.query(
+            f"MATCH (node:`{label}`) WHERE node.`{vector_property}` IS NOT NULL "
+            f"SET node.`{vector_property}` = NULL"
+        )
+
+    async def get_stored_vector_size(self) -> int | None:
+        """Width of the vectors already in this graph, or None when it has no vector index.
+
+        Read from the vector indexes, which are created at the width of the model
+        that built them. cognee uses the answer to refuse an embedding model whose
+        vectors the stored ones cannot be searched with.
+        """
+        from cognee.infrastructure.databases.vector.collection_vector_length import (
+            model_length_widths,
+        )
+        from cognee.infrastructure.databases.vector.stored_vector_size import (
+            choose_stored_vector_size,
+        )
+
+        if self.graph_name not in self.driver.list_graphs():
+            return None
+        graph = self.driver.select_graph(self.graph_name)
+        widths = []
+        for index in graph.list_indices().result_set:
+            label, options = index[0], index[3] if len(index) > 3 else None
+            if not isinstance(options, dict):
+                continue
+            for property_name, property_options in options.items():
+                if not str(property_name).endswith("_vector"):
+                    continue
+                dimension = (
+                    property_options.get("dimension")
+                    if isinstance(property_options, dict)
+                    else None
+                )
+                if isinstance(dimension, int):
+                    collection_name = f"{label}_{str(property_name)[: -len('_vector')]}"
+                    widths.append((collection_name, dimension))
+        return choose_stored_vector_size(model_length_widths(widths), "FalkorDB")
 
     async def create_vector_index(self, index_name: str, index_property_name: str) -> None:
         """
@@ -697,6 +762,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[Node] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         """
         Add multiple nodes to the graph in a single operation.
@@ -904,7 +971,9 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                     existing_edges.append(group[i])
         return existing_edges
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
         """
         Retrieve data points from the graph based on their IDs.
 
@@ -913,19 +982,44 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             - data_point_ids (list[UUID]): A list of UUIDs representing the data points to
               retrieve.
+            - include_vector (bool): Also return the embedding stored for the collection's
+              field (``<Label>_<field>`` is ``<field>_vector`` on the node), under
+              ``payload["vector"]``.
 
         Returns:
         --------
 
-            Returns the result set containing the retrieved nodes or an empty list if not found.
+            The found nodes as ScoredResult (id, payload, score 0). The payload is the
+            node's properties without its embedding fields.
         """
+        results = []
+        for row in await self._retrieve_nodes(data_point_ids):
+            node = row[0] if row else None
+            properties = dict(getattr(node, "properties", None) or {})
+            if "id" not in properties:
+                continue
+            payload = {
+                key: value for key, value in properties.items() if not key.endswith("_vector")
+            }
+            if include_vector:
+                _, _, attribute_name = collection_name.partition("_")
+                vector = properties.get(f"{attribute_name}_vector")
+                payload["vector"] = list(vector) if vector is not None else None
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
+            )
+        return results
+
+    async def _retrieve_nodes(self, data_point_ids: list) -> list:
+        """The raw result set (one ``[node]`` row per match) for the given node ids."""
         result = await self.query(
             "MATCH (node) WHERE node.id IN $node_ids RETURN node",
             {
                 "node_ids": [str(data_point) for data_point in data_point_ids],
             },
         )
-        return result.result_set  # type: ignore
+        return result.result_set or []  # type: ignore
 
     async def extract_node(self, data_point_id: UUID) -> NodeData:
         """
@@ -941,8 +1035,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             Returns the properties of the node if found, otherwise None.
         """
-        result = await self.retrieve([data_point_id])
-        if not result[0]:
+        result = await self._retrieve_nodes([data_point_id])
+        if not result or not result[0]:
             return None
 
         node = result[0][0]
@@ -966,7 +1060,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             Returns the properties of the nodes in a list.
         """
-        return await self.retrieve(data_point_ids)
+        return await self._retrieve_nodes(data_point_ids)
 
     async def get_connections(self, node_id: UUID) -> list:
         """
@@ -1209,6 +1303,31 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                 pass
         return properties
 
+    @staticmethod
+    def _deserialize_edge_properties(properties: Any) -> Any:
+        """Restore the ``conflict_marks`` list that ``add_edges`` JSON-encoded.
+
+        FalkorDB stores only primitive property values, so ``add_edges`` writes
+        list-valued edge properties as JSON text. cognee core reads an edge's
+        conflict marks as a list (``read_conflict_marks``) and takes a string for
+        "no marks", which left a stored conflict with no selectable facts.
+
+        Scoped to ``conflict_marks``, as ``_deserialize_node_properties`` is to
+        ``metadata``. Anything that is not a JSON list is left untouched, so this is
+        safe and idempotent.
+        """
+        if not isinstance(properties, dict):
+            return properties
+        marks = properties.get("conflict_marks")
+        if isinstance(marks, str):
+            try:
+                decoded = json.loads(marks)
+            except (ValueError, TypeError):
+                return properties
+            if isinstance(decoded, list):
+                properties["conflict_marks"] = decoded
+        return properties
+
     async def get_graph_data(
         self,
     ) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Tuple[str, str, str, Dict[str, Any]]]]:
@@ -1242,7 +1361,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                 str(record[0]),
                 str(record[1]),
                 record[2],
-                record[3],
+                self._deserialize_edge_properties(record[3]),
             )
             for record in result.result_set
         ]
@@ -1408,7 +1527,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                         record[0],  # source_id
                         record[1],  # target_id
                         record[2],  # relationship_name
-                        record[3],  # properties
+                        self._deserialize_edge_properties(record[3]),  # properties
                     )
                 )
         return edges
@@ -1646,14 +1765,17 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                         record[0],  # source_id
                         record[1],  # target_id
                         record[2],  # relationship_name
-                        record[3],  # properties
+                        self._deserialize_edge_properties(record[3]),  # properties
                     )
                 )
 
         return nodes, edges
 
     async def get_filtered_graph_data(
-        self, attribute_filters: list[dict[str, list[str | int]]]
+        self,
+        attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
     ) -> tuple[list[tuple[str, dict]], list[tuple[str, str, str, dict]]]:
         """
         Fetch nodes and edges filtered by attribute criteria.
@@ -1666,7 +1788,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         """
         # If no filters were provided, return full graph
         if not attribute_filters:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         where_clauses_n: list[str] = []
         where_clauses_m: list[str] = []
@@ -1687,7 +1810,8 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
         # If filters resolved to nothing (e.g. only empty lists), return full graph
         if not where_clauses_n:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         node_where_clause = " AND ".join(where_clauses_n)
         edge_where_clause = f"{' AND '.join(where_clauses_n)} AND {' AND '.join(where_clauses_m)}"
@@ -1704,10 +1828,13 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
         RETURN n.id AS source, m.id AS target, TYPE(r) AS type, properties(r) AS properties
         """
 
-        result_nodes, result_edges = await asyncio.gather(
-            self.query(query_nodes, params),
-            self.query(query_edges, params),
-        )
+        if include_edges:
+            result_nodes, result_edges = await asyncio.gather(
+                self.query(query_nodes, params),
+                self.query(query_edges, params),
+            )
+        else:
+            result_nodes, result_edges = await self.query(query_nodes, params), None
 
         nodes: list[tuple[str, dict]] = []
         for record in result_nodes.result_set or []:
@@ -1716,11 +1843,12 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             nodes.append((node_id, node_properties))
 
         edges: list[tuple[str, str, str, dict]] = []
-        for record in result_edges.result_set or []:
+        for record in (result_edges.result_set if result_edges else None) or []:
             source_id = str(record[0])
             target_id = str(record[1])
             rel_type = str(record[2])
             properties = record[3] if isinstance(record[3], dict) else {}
+            self._deserialize_edge_properties(properties)
 
             # Keep compatibility with adapters that prefer explicit source/target in edge props
             source_id = str(properties.get("source_node_id", source_id))
@@ -1798,6 +1926,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             target_id = str(record[1])
             rel_type = str(record[2])
             props = record[3] if isinstance(record[3], dict) else {}
+            self._deserialize_edge_properties(props)
             source_id = str(props.get("source_node_id", source_id))
             target_id = str(props.get("target_node_id", target_id))
             edges.append((source_id, target_id, rel_type, props))
@@ -1833,6 +1962,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             start_node = dict(record[0].properties) if record[0] is not None else {}
             end_node = dict(record[3].properties) if record[3] is not None else {}
             edge_props = record[2] if isinstance(record[2], dict) else {}
+            self._deserialize_edge_properties(edge_props)
 
             relationship_name = edge_props.get("relationship_name", str(record[1]))
             relationship_properties: Dict[str, Any] = {

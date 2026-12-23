@@ -109,9 +109,14 @@ class PgGraphAdapter(PostgresDemoAdapter):
         nodes: Union[List[Tuple[str, Dict]], List[DataPoint]],
         source_ref_key: Optional[str] = None,
         pipeline_run_id: Optional[str] = None,
+        *,
+        replace: bool = False,
     ) -> None:
         await super().add_nodes(
-            nodes, source_ref_key=source_ref_key, pipeline_run_id=pipeline_run_id
+            nodes,
+            source_ref_key=source_ref_key,
+            pipeline_run_id=pipeline_run_id,
+            replace=replace,
         )
         await self._maybe_rebuild_on_write()
 

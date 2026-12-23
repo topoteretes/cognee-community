@@ -5,7 +5,7 @@ description = "Package containing custom cognee tasks for scraping and searching
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "cognee==1.6.1",
+    "cognee==1.6.17",
     "firecrawl-py>=4.45.0,<5",
 ]
 
