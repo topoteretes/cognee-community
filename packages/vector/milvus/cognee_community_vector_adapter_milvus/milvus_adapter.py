@@ -317,9 +317,14 @@ class MilvusAdapter(VectorDBInterface):
             collection_name=f"{index_name}_{field_name}", data_points=data_points
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]) -> list[ScoredResult]:
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ) -> list[ScoredResult]:
         """
         Retrieve data points by their IDs.
+
+        With ``include_vector`` each payload also carries the stored embedding under
+        ``"vector"``.
 
         Parameters:
         -----------
@@ -342,7 +347,7 @@ class MilvusAdapter(VectorDBInterface):
             results = client.get(
                 collection_name=collection_name,
                 ids=[str(data_point_id) for data_point_id in data_point_ids],
-                output_fields=["id", "text", "metadata"],
+                output_fields=["id", "text", "metadata"] + (["vector"] if include_vector else []),
             )
 
             # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
@@ -353,6 +358,11 @@ class MilvusAdapter(VectorDBInterface):
                         "id": str(result["id"]),
                         "text": result["text"],
                         "metadata": result["metadata"],
+                        **(
+                            {"vector": [float(value) for value in result["vector"]]}
+                            if include_vector and result.get("vector") is not None
+                            else {}
+                        ),
                     },
                     score=0,
                 )

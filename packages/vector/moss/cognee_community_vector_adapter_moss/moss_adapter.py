@@ -209,7 +209,22 @@ class MossAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    @staticmethod
+    def _with_vector(doc) -> dict:
+        """The document's metadata with its stored embedding under ``"vector"``.
+
+        ``None`` when Moss returns the document without its embedding; cognee then
+        embeds the text again where it needs the vector.
+        """
+        embedding = getattr(doc, "embedding", None)
+        return {
+            **doc.metadata,
+            "vector": [float(value) for value in embedding] if embedding is not None else None,
+        }
+
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
         if not self._index_ready:
             await self._find_existing_index()
         if not self._index_ready:
@@ -222,7 +237,7 @@ class MossAdapter(VectorDBInterface):
             return [
                 ScoredResult(
                     id=parse_id(doc.id),
-                    payload=doc.metadata,
+                    payload=self._with_vector(doc) if include_vector else doc.metadata,
                     score=0.0,
                 )
                 for doc in docs

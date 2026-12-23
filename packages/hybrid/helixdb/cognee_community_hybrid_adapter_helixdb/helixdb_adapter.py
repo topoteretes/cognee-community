@@ -948,7 +948,9 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         )
         return list(results)
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[UUID]) -> list:
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[UUID], *, include_vector: bool = False
+    ) -> list:
         results: list[Any] = []
         for dp_id in data_point_ids:
             node = await self.get_node(str(dp_id))
@@ -961,6 +963,16 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
             if collection_name and node_type:
                 if not collection_name.startswith(f"{node_type}_"):
                     continue
+            if include_vector:
+                # The embedding of ``<Type>_<field>`` is ``<field>_vector`` on the node.
+                _, _, attribute_name = collection_name.partition("_")
+                vector = node.get(f"{attribute_name}_vector")
+                node = {
+                    **node,
+                    "vector": [float(value) for value in vector]
+                    if isinstance(vector, (list, tuple))
+                    else None,
+                }
             # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
             results.append(
                 ScoredResult(id=parse_id(str(node.get("id", dp_id))), payload=node, score=0)

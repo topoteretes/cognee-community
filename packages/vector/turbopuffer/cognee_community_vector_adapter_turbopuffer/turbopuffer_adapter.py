@@ -310,7 +310,9 @@ class TurbopufferAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
         if not await self.has_collection(collection_name):
             return []
 
@@ -329,6 +331,11 @@ class TurbopufferAdapter(VectorDBInterface):
                 extra = row.model_extra or {}
                 payload = {k: v for k, v in extra.items() if k not in ("$dist",)}
                 payload["id"] = parse_id(str(row.id))
+                if include_vector:
+                    vector = getattr(row, "vector", None)
+                    if vector is None:
+                        vector = extra.get("vector")
+                    payload["vector"] = _coerce_vector(vector) if vector is not None else None
                 results.append(
                     ScoredResult(
                         id=parse_id(str(row.id)),

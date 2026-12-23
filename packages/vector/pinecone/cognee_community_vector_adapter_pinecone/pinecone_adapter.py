@@ -182,7 +182,9 @@ class PineconeAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
         try:
             if not await self.has_collection(collection_name):
                 raise CollectionNotFoundError(message=f"Collection {collection_name} not found!")
@@ -193,7 +195,20 @@ class PineconeAdapter(VectorDBInterface):
             return [
                 ScoredResult(
                     id=parse_id(vector_id),
-                    payload={**(vector.metadata or {}), "id": parse_id(vector_id)},
+                    payload={
+                        **(vector.metadata or {}),
+                        "id": parse_id(vector_id),
+                        # fetch() returns each record with its values.
+                        **(
+                            {
+                                "vector": [float(value) for value in vector.values]
+                                if getattr(vector, "values", None) is not None
+                                else None
+                            }
+                            if include_vector
+                            else {}
+                        ),
+                    },
                     score=0,
                 )
                 for vector_id, vector in (response.vectors or {}).items()

@@ -353,8 +353,11 @@ class OpenGaussAdapter(VectorDBInterface):
         self,
         collection_name: str,
         data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
     ) -> list[ScoredResult]:
-        """Look up data points by their IDs."""
+        """Look up data points by their IDs; ``include_vector`` adds the stored
+        embedding to each payload under ``"vector"``."""
         if not data_point_ids:
             return []
 
@@ -368,14 +371,23 @@ class OpenGaussAdapter(VectorDBInterface):
             results = []
             for row in cursor.fetchall():
                 row = dict(row)
+                payload = {
+                    "id": str(row["id"]),
+                    "text": row.get("text"),
+                    "metadata": row.get("metadata"),
+                }
+                if include_vector:
+                    vector = row.get("vector")
+                    if isinstance(vector, str):
+                        # DataVec returns the column as text: "[0.1,0.2,...]".
+                        vector = json.loads(vector)
+                    payload["vector"] = (
+                        [float(value) for value in vector] if vector is not None else None
+                    )
                 results.append(
                     ScoredResult(
                         id=parse_id(str(row["id"])),
-                        payload={
-                            "id": str(row["id"]),
-                            "text": row.get("text"),
-                            "metadata": row.get("metadata"),
-                        },
+                        payload=payload,
                         score=0,
                     )
                 )

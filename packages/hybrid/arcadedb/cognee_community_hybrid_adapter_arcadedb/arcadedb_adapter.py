@@ -1179,8 +1179,15 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
             data_points,
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
-        """Retrieve data points by their IDs."""
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
+        """Retrieve data points by their IDs.
+
+        With ``include_vector`` each payload also carries the embedding stored for the
+        collection's field (``<Label>_<field>`` is ``<field>_vector`` on the node)
+        under ``"vector"``.
+        """
         rows = await self._cypher(
             "MATCH (node) WHERE node.id IN $node_ids RETURN node",
             {"node_ids": [str(dp_id) for dp_id in data_point_ids]},
@@ -1198,6 +1205,14 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
                 for key, value in properties.items()
                 if not key.startswith("@") and not key.endswith("_vector")
             }
+            if include_vector:
+                _, _, attribute_name = collection_name.partition("_")
+                vector = properties.get(f"{attribute_name}_vector")
+                payload["vector"] = (
+                    [float(value) for value in vector]
+                    if isinstance(vector, (list, tuple))
+                    else None
+                )
             # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
             results.append(
                 ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
