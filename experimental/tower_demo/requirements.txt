@@ -292,7 +292,7 @@ openai==1.91.0
     #   cognee
     #   instructor
     #   litellm
-orjson==3.10.18 ; platform_python_implementation != 'PyPy'
+orjson==3.13.0 ; platform_python_implementation != 'PyPy'
     # via dlt
 overrides==7.7.0
     # via lancedb
