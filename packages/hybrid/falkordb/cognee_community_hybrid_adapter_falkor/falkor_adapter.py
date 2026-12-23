@@ -541,6 +541,64 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             query, params = await self.create_data_point_query(data_point, vectorized_data)
             await self.query(query, params)
 
+    async def delete_collection(self, collection_name: str) -> None:
+        """Drop a collection's vectors; a collection that does not exist is not an error.
+
+        A collection ``<label>_<attribute>`` is the vector index on
+        ``<label>.<attribute>_vector``. The index is dropped and the vector property
+        removed from the label's nodes. The nodes themselves stay: they are graph
+        nodes too, and this graph is the dataset's knowledge graph.
+        """
+        label, separator, attribute_name = collection_name.partition("_")
+        if not separator or not label.isidentifier() or not attribute_name.isidentifier():
+            return
+        if self.graph_name not in self.driver.list_graphs():
+            return
+        graph = self.driver.select_graph(self.graph_name)
+        vector_property = f"{attribute_name}_vector"
+        if not self.has_vector_index(graph, label, vector_property):
+            return
+        graph.drop_node_vector_index(label, vector_property)
+        await self.query(
+            f"MATCH (node:`{label}`) WHERE node.`{vector_property}` IS NOT NULL "
+            f"SET node.`{vector_property}` = NULL"
+        )
+
+    async def get_stored_vector_size(self) -> int | None:
+        """Width of the vectors already in this graph, or None when it has no vector index.
+
+        Read from the vector indexes, which are created at the width of the model
+        that built them. cognee uses the answer to refuse an embedding model whose
+        vectors the stored ones cannot be searched with.
+        """
+        from cognee.infrastructure.databases.vector.collection_vector_length import (
+            model_length_widths,
+        )
+        from cognee.infrastructure.databases.vector.stored_vector_size import (
+            choose_stored_vector_size,
+        )
+
+        if self.graph_name not in self.driver.list_graphs():
+            return None
+        graph = self.driver.select_graph(self.graph_name)
+        widths = []
+        for index in graph.list_indices().result_set:
+            label, options = index[0], index[3] if len(index) > 3 else None
+            if not isinstance(options, dict):
+                continue
+            for property_name, property_options in options.items():
+                if not str(property_name).endswith("_vector"):
+                    continue
+                dimension = (
+                    property_options.get("dimension")
+                    if isinstance(property_options, dict)
+                    else None
+                )
+                if isinstance(dimension, int):
+                    collection_name = f"{label}_{str(property_name)[: -len('_vector')]}"
+                    widths.append((collection_name, dimension))
+        return choose_stored_vector_size(model_length_widths(widths), "FalkorDB")
+
     async def create_vector_index(self, index_name: str, index_property_name: str) -> None:
         """
         Create a vector index in the specified graph for a given property if it does not already

@@ -3,13 +3,16 @@ import os
 from typing import Any, List, Optional
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from cognee.exceptions import CogneeConfigurationError
 from cognee.infrastructure.databases.exceptions import MissingQueryParameterError
 from cognee.infrastructure.databases.vector import VectorDBInterface
+from cognee.infrastructure.databases.vector.collection_vector_length import model_length_widths
 from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
     EmbeddingEngine,
 )
 from cognee.infrastructure.databases.vector.exceptions import CollectionNotFoundError
 from cognee.infrastructure.databases.vector.models.ScoredResult import ScoredResult
+from cognee.infrastructure.databases.vector.stored_vector_size import choose_stored_vector_size
 from cognee.infrastructure.engine import DataPoint
 from cognee.infrastructure.engine.utils import parse_id
 from cognee.shared.logging_utils import get_logger
@@ -388,8 +391,27 @@ class QDrantAdapter(VectorDBInterface):
             ]
         except Exception as e:
             logger.error(f"Error in Qdrant search: {e}", exc_info=True)
+            stored_size = None
             if client:
+                try:
+                    stored_size = await self._collection_vector_size(client, collection_name)
+                except Exception:
+                    stored_size = None
                 await client.close()
+            if stored_size is not None and stored_size != len(query_vector):
+                # Every search of this collection fails the same way, so an empty
+                # result would make stored memories look missing.
+                raise CogneeConfigurationError(
+                    message=(
+                        f"Qdrant collection '{collection_name}' holds {stored_size}-dimensional "
+                        f"vectors, but the configured embedding model produces "
+                        f"{len(query_vector)} dimensions."
+                    ),
+                    remediation=(
+                        "Set EMBEDDING_PROVIDER and EMBEDDING_MODEL back to the model that built "
+                        "this store, or delete the stored data (cognee.prune) and ingest it again."
+                    ),
+                ) from e
             return []
 
     async def batch_search(
@@ -520,6 +542,71 @@ class QDrantAdapter(VectorDBInterface):
                 await client.delete_collection(collection_name=collection.name)
 
         await client.close()
+
+    def _dataset_filter(self) -> models.Filter:
+        return models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="database_name", match=models.MatchValue(value=self.database_name)
+                )
+            ]
+        )
+
+    @staticmethod
+    async def _collection_vector_size(
+        client: AsyncQdrantClient, collection_name: str
+    ) -> int | None:
+        """The width the collection was created with, or None when it cannot be read."""
+        vectors = (await client.get_collection(collection_name)).config.params.vectors
+        params = vectors.get("text") if isinstance(vectors, dict) else vectors
+        size = getattr(params, "size", None)
+        return size if isinstance(size, int) else None
+
+    async def delete_collection(self, collection_name: str) -> None:
+        """Remove this dataset's rows from a collection; a missing collection is not an error.
+
+        Datasets share the physical collection, so only the points of this
+        adapter's ``database_name`` are deleted. The collection itself is dropped
+        once no dataset has a point left in it, as ``prune`` does.
+        """
+        async with self.VECTOR_DB_LOCK:
+            client = self.get_qdrant_client()
+            try:
+                if not await client.collection_exists(collection_name):
+                    return
+                await client.delete(
+                    collection_name,
+                    points_selector=models.FilterSelector(filter=self._dataset_filter()),
+                    wait=True,
+                )
+                remaining_points = await client.count(collection_name=collection_name, exact=True)
+                if remaining_points.count == 0:
+                    await client.delete_collection(collection_name=collection_name)
+            finally:
+                await client.close()
+
+    async def get_stored_vector_size(self) -> int | None:
+        """Width of the vectors this dataset already holds, or None when it holds none.
+
+        Only collections in which this dataset has points are read
+        (``get_collection_names``): the physical collections are shared, and
+        another dataset's collection says nothing about this one's vectors.
+        cognee uses the answer to refuse an embedding model whose vectors the
+        stored ones cannot be searched with.
+        """
+        collection_names = await self.get_collection_names()
+        if not collection_names:
+            return None
+        client = self.get_qdrant_client()
+        try:
+            widths = []
+            for collection_name in collection_names:
+                size = await self._collection_vector_size(client, collection_name)
+                if size is not None:
+                    widths.append((collection_name, size))
+        finally:
+            await client.close()
+        return choose_stored_vector_size(model_length_widths(widths), "Qdrant")
 
     async def get_collection_names(self) -> list[str]:
         """

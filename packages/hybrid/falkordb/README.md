@@ -119,10 +119,17 @@ EMBEDDING_PROVIDER=fastembed
 EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 ```
 
-Without it, the embedding migration fails and blocks writes when backend access control
-is on, and recall fails with a vector dimension error when it is off.
+Without it, cognee refuses the upgrade: the embedding migration fails with a message
+naming these settings, and writes stay blocked until they are set.
 With these settings, reads work again and a failed migration passes when it is
 run again. Deployments that configure an embedding model are not affected.
+
+## Edge-text vectors after upgrading
+
+cognee 1.6.12 stopped reading the `EdgeType_relationship_name` collection. On the
+first write after the upgrade, cognee's migration drops its vector index and removes
+the stored vectors (`delete_collection`). The `EdgeType` nodes themselves stay in
+the graph, without their vectors.
 
 ## Requirements
 

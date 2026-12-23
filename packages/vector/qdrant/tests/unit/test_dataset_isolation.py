@@ -173,3 +173,71 @@ async def test_create_collection_raises_when_the_collection_was_not_created(adap
 
     with pytest.raises(RuntimeError):
         await a.create_collection(COLLECTION)
+
+
+async def _write(adapter, collection, text):
+    await adapter.create_collection(collection)
+    point = IndexSchema(id=uuid4(), text=text)
+    await adapter.create_data_points(collection, [point])
+    return str(point.id)
+
+
+@pytest.mark.asyncio
+async def test_delete_collection_removes_only_this_datasets_rows(adapters):
+    a, b = adapters
+    edges = "EdgeType_relationship_name"
+    a_edge = await _write(a, edges, "works at")
+    b_edge = await _write(b, edges, "founded in")
+    a_entity = await _write(a, COLLECTION, "Alice")
+
+    await a.delete_collection(edges)
+
+    assert await a.retrieve(edges, [a_edge]) == []
+    # The other dataset's rows, and this dataset's other collections, are untouched.
+    assert [str(row.id) for row in await b.retrieve(edges, [b_edge])] == [b_edge]
+    assert [str(row.id) for row in await a.retrieve(COLLECTION, [a_entity])] == [a_entity]
+    assert await b.has_collection(edges)
+
+    # Once no dataset has a row left, the physical collection goes too.
+    await b.delete_collection(edges)
+    assert not await b.has_collection(edges)
+    assert await a.has_collection(COLLECTION)
+
+
+@pytest.mark.asyncio
+async def test_delete_collection_of_a_missing_collection_is_not_an_error(adapters):
+    a, _ = adapters
+    await a.delete_collection("EdgeType_relationship_name")
+
+
+@pytest.mark.asyncio
+async def test_stored_vector_size_reads_only_this_datasets_collections(adapters):
+    a, b = adapters
+    assert await a.get_stored_vector_size() is None
+
+    await _write(a, COLLECTION, "Alice")
+
+    assert await a.get_stored_vector_size() == FakeEmbeddingEngine().get_vector_size()
+    # The collection exists, but this dataset holds nothing in it.
+    assert await b.get_stored_vector_size() is None
+
+
+@pytest.mark.asyncio
+async def test_search_raises_when_the_model_width_differs_from_the_stored_one(adapters, tmp_path):
+    from cognee.exceptions import CogneeConfigurationError
+
+    a, _ = adapters
+    await _write(a, COLLECTION, "Alice")
+    wider = QDrantAdapter(
+        url=None,
+        api_key=None,
+        embedding_engine=FakeEmbeddingEngine(vector_size=16),
+        qdrant_path=str(tmp_path / "qdrant"),
+        database_name="dataset-a",
+    )
+
+    with pytest.raises(CogneeConfigurationError, match="8-dimensional"):
+        await wider.search(COLLECTION, query_text="Alice")
+
+    # The model that built the store still searches it.
+    assert len(await a.search(COLLECTION, query_text="Alice")) == 1

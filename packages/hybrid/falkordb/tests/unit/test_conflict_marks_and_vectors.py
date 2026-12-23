@@ -68,3 +68,58 @@ def test_retrieve_returns_the_stored_vector_only_when_asked():
     )
     assert str(with_vector[0].id) == point_id
     assert with_vector[0].payload["vector"] == [0.1, 0.2]
+
+
+def _index_row(label, vector_property, dimension):
+    return [
+        label,
+        [vector_property],
+        {vector_property: ["VECTOR"]},
+        {vector_property: {"dimension": dimension, "similarityFunction": "cosine"}},
+    ]
+
+
+def _adapter_with_graph(index_rows, graphs=("cognee_graph",)):
+    from unittest.mock import MagicMock
+
+    adapter = object.__new__(FalkorDBAdapter)
+    adapter.graph_name = "cognee_graph"
+    adapter.query = AsyncMock()
+    graph = MagicMock()
+    graph.list_indices.return_value = SimpleNamespace(result_set=index_rows)
+    adapter.driver = MagicMock()
+    adapter.driver.list_graphs.return_value = list(graphs)
+    adapter.driver.select_graph.return_value = graph
+    return adapter, graph
+
+
+def test_delete_collection_drops_the_index_and_the_vectors_but_not_the_nodes():
+    adapter, graph = _adapter_with_graph([_index_row("EdgeType", "relationship_name_vector", 384)])
+
+    asyncio.run(adapter.delete_collection("EdgeType_relationship_name"))
+
+    graph.drop_node_vector_index.assert_called_once_with("EdgeType", "relationship_name_vector")
+    statement = adapter.query.call_args.args[0]
+    assert "SET node.`relationship_name_vector` = NULL" in statement
+    assert "DELETE" not in statement
+
+
+def test_delete_collection_of_a_missing_collection_is_not_an_error():
+    for adapter, graph in (
+        _adapter_with_graph([_index_row("Entity", "name_vector", 384)]),
+        _adapter_with_graph([], graphs=()),
+    ):
+        asyncio.run(adapter.delete_collection("EdgeType_relationship_name"))
+
+        graph.drop_node_vector_index.assert_not_called()
+        adapter.query.assert_not_called()
+
+
+def test_stored_vector_size_is_read_from_the_vector_indexes():
+    adapter, _ = _adapter_with_graph(
+        [_index_row("Entity", "name_vector", 384), _index_row("TextSummary", "text_vector", 384)]
+    )
+    assert asyncio.run(adapter.get_stored_vector_size()) == 384
+
+    assert asyncio.run(_adapter_with_graph([])[0].get_stored_vector_size()) is None
+    assert asyncio.run(_adapter_with_graph([], graphs=())[0].get_stored_vector_size()) is None
