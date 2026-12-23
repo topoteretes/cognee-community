@@ -11,7 +11,7 @@
   <a href="https://www.youtube.com/watch?v=1bezuvLwJmw&t=2s">Demo</a>
   .
   <a href="https://cognee.ai">Learn more</a>
-  ·
+  Â·
   <a href="https://discord.gg/NQPKmU5CCg">Join Discord</a>
   </p>
 
@@ -126,6 +126,7 @@ are contained in one package (i.e. all tasks used in one pipeline are packaged t
 
 | Package Name                       | Type       | Description                    |
 |------------------------------------|------------|--------------------------------|
+| `cognee-community-connector-digitalocean` | Connector | [DigitalOcean cloud infrastructure (Droplets, Apps, Databases, Kubernetes)](packages/connector/digitalocean/README.md) |
 | `cognee-community-pipeline-codify`     | Pipeline   | Custom codify pipeline package                                        |
 | `cognee-community-retriever-code`      | Retriever  | Custom CODE retriever package                                         |
 | `cognee-community-tasks-codify`        | Task       | Custom codify tasks package                                           |
