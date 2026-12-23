@@ -106,6 +106,24 @@ export VECTOR_DATASET_DATABASE_HANDLER="falkor_vector_local"
 
 **Alternative:** You can also use the [`.env.template`](https://github.com/topoteretes/cognee/blob/main/.env.template) file from the main cognee repository. Copy it to your project directory, rename it to `.env`, and fill in your FalkorDB configuration values.
 
+## Upgrading datasets built with the local default embedding model
+
+cognee 1.6.17 changed the default local embedding model (the one used when no
+LLM key and no embedding settings are configured) from `BAAI/bge-small-en-v1.5`
+(384 dimensions) to a 1,024-dimension model. This adapter cannot re-embed stored
+vectors, so a dataset built with the previous default has to keep that model.
+Set it explicitly before upgrading:
+
+```dotenv
+EMBEDDING_PROVIDER=fastembed
+EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+Without it, the embedding migration fails and blocks writes when backend access control
+is on, and recall fails with a vector dimension error when it is off.
+With these settings, reads work again and a failed migration passes when it is
+run again. Deployments that configure an embedding model are not affected.
+
 ## Requirements
 
 - Python >= 3.11, <= 3.13

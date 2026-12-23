@@ -51,6 +51,24 @@ owning dataset. Re-ingesting a point writes its dataset-specific ID and then
 removes that dataset's legacy copy. Data overwritten by an older adapter must
 be re-ingested from its source; this change cannot recover it automatically.
 
+## Upgrading datasets built with the local default embedding model
+
+cognee 1.6.17 changed the default local embedding model (the one used when no
+LLM key and no embedding settings are configured) from `BAAI/bge-small-en-v1.5`
+(384 dimensions) to a 1,024-dimension model. This adapter cannot re-embed stored
+vectors, so a dataset built with the previous default has to keep that model.
+Set it explicitly before upgrading:
+
+```dotenv
+EMBEDDING_PROVIDER=fastembed
+EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+Without it, the embedding migration fails and blocks writes when backend access control
+is on, and searches return no results when it is off.
+With these settings, reads work again and a failed migration passes when it is
+run again. Deployments that configure an embedding model are not affected.
+
 ## Quantization
 
 The adapter supports Qdrant's quantization methods, including TurboQuant (introduced in Qdrant 1.18). Quantization compresses stored vectors and reduces memory cost; it is disabled by default.

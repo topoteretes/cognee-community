@@ -134,21 +134,29 @@ class QDrantAdapter(VectorDBInterface):
             client = self.get_qdrant_client()
 
             if not await client.collection_exists(collection_name):
-                await client.create_collection(
-                    collection_name=collection_name,
-                    vectors_config={
-                        "text": models.VectorParams(
-                            size=self.embedding_engine.get_vector_size(),
-                            distance=models.Distance.COSINE,
-                        )
-                    },
-                    # With this config definition, we avoid creating a global index
-                    hnsw_config=models.HnswConfigDiff(
-                        payload_m=16,
-                        m=0,
-                    ),
-                    quantization_config=build_quantization_config(),
-                )
+                try:
+                    await client.create_collection(
+                        collection_name=collection_name,
+                        vectors_config={
+                            "text": models.VectorParams(
+                                size=self.embedding_engine.get_vector_size(),
+                                distance=models.Distance.COSINE,
+                            )
+                        },
+                        # With this config definition, we avoid creating a global index
+                        hnsw_config=models.HnswConfigDiff(
+                            payload_m=16,
+                            m=0,
+                        ),
+                        quantization_config=build_quantization_config(),
+                    )
+                except Exception:
+                    # The lock is per adapter instance, and datasets share the
+                    # physical collection: another instance can create it between
+                    # the check above and this call (HTTP 409). That is the state
+                    # this method is asked for; any other failure is raised.
+                    if not await client.collection_exists(collection_name):
+                        raise
                 # This index co-locates vectors from the same dataset together,
                 # which can improve performance
                 await client.create_payload_index(
@@ -258,12 +266,19 @@ class QDrantAdapter(VectorDBInterface):
         scoped_ids = [self._point_id(point_id) for point_id in original_ids]
         client = self.get_qdrant_client()
         try:
-            results = await client.retrieve(
-                collection_name,
-                list(dict.fromkeys(original_ids + scoped_ids)),
-                with_payload=True,
-                with_vectors=include_vector,
-            )
+            try:
+                results = await client.retrieve(
+                    collection_name,
+                    list(dict.fromkeys(original_ids + scoped_ids)),
+                    with_payload=True,
+                    with_vectors=include_vector,
+                )
+            except Exception:
+                # A collection that was never written holds no rows (HTTP 404
+                # here; the core adapters return [] too). Anything else is raised.
+                if not await client.collection_exists(collection_name):
+                    return []
+                raise
             # Retain legacy reads, but never return another dataset's points.
             by_id = {}
             for result in results:

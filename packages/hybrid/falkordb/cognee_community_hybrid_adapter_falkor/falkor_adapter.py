@@ -913,7 +913,9 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                     existing_edges.append(group[i])
         return existing_edges
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
         """
         Retrieve data points from the graph based on their IDs.
 
@@ -922,6 +924,9 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
 
             - data_point_ids (list[UUID]): A list of UUIDs representing the data points to
               retrieve.
+            - include_vector (bool): Also return the embedding stored for the collection's
+              field (``<Label>_<field>`` is ``<field>_vector`` on the node), under
+              ``payload["vector"]``.
 
         Returns:
         --------
@@ -938,6 +943,10 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             payload = {
                 key: value for key, value in properties.items() if not key.endswith("_vector")
             }
+            if include_vector:
+                _, _, attribute_name = collection_name.partition("_")
+                vector = properties.get(f"{attribute_name}_vector")
+                payload["vector"] = list(vector) if vector is not None else None
             # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
             results.append(
                 ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
@@ -1236,6 +1245,31 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                 pass
         return properties
 
+    @staticmethod
+    def _deserialize_edge_properties(properties: Any) -> Any:
+        """Restore the ``conflict_marks`` list that ``add_edges`` JSON-encoded.
+
+        FalkorDB stores only primitive property values, so ``add_edges`` writes
+        list-valued edge properties as JSON text. cognee core reads an edge's
+        conflict marks as a list (``read_conflict_marks``) and takes a string for
+        "no marks", which left a stored conflict with no selectable facts.
+
+        Scoped to ``conflict_marks``, as ``_deserialize_node_properties`` is to
+        ``metadata``. Anything that is not a JSON list is left untouched, so this is
+        safe and idempotent.
+        """
+        if not isinstance(properties, dict):
+            return properties
+        marks = properties.get("conflict_marks")
+        if isinstance(marks, str):
+            try:
+                decoded = json.loads(marks)
+            except (ValueError, TypeError):
+                return properties
+            if isinstance(decoded, list):
+                properties["conflict_marks"] = decoded
+        return properties
+
     async def get_graph_data(
         self,
     ) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Tuple[str, str, str, Dict[str, Any]]]]:
@@ -1269,7 +1303,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                 str(record[0]),
                 str(record[1]),
                 record[2],
-                record[3],
+                self._deserialize_edge_properties(record[3]),
             )
             for record in result.result_set
         ]
@@ -1435,7 +1469,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                         record[0],  # source_id
                         record[1],  # target_id
                         record[2],  # relationship_name
-                        record[3],  # properties
+                        self._deserialize_edge_properties(record[3]),  # properties
                     )
                 )
         return edges
@@ -1673,7 +1707,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
                         record[0],  # source_id
                         record[1],  # target_id
                         record[2],  # relationship_name
-                        record[3],  # properties
+                        self._deserialize_edge_properties(record[3]),  # properties
                     )
                 )
 
@@ -1756,6 +1790,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             target_id = str(record[1])
             rel_type = str(record[2])
             properties = record[3] if isinstance(record[3], dict) else {}
+            self._deserialize_edge_properties(properties)
 
             # Keep compatibility with adapters that prefer explicit source/target in edge props
             source_id = str(properties.get("source_node_id", source_id))
@@ -1833,6 +1868,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             target_id = str(record[1])
             rel_type = str(record[2])
             props = record[3] if isinstance(record[3], dict) else {}
+            self._deserialize_edge_properties(props)
             source_id = str(props.get("source_node_id", source_id))
             target_id = str(props.get("target_node_id", target_id))
             edges.append((source_id, target_id, rel_type, props))
@@ -1868,6 +1904,7 @@ class FalkorDBAdapter(VectorDBInterface, GraphDBInterface):
             start_node = dict(record[0].properties) if record[0] is not None else {}
             end_node = dict(record[3].properties) if record[3] is not None else {}
             edge_props = record[2] if isinstance(record[2], dict) else {}
+            self._deserialize_edge_properties(edge_props)
 
             relationship_name = edge_props.get("relationship_name", str(record[1]))
             relationship_properties: Dict[str, Any] = {

@@ -126,3 +126,50 @@ async def test_empty_ids_do_not_delete_points(adapters):
     assert await a.retrieve(COLLECTION, []) == []
     await a.delete_data_points(COLLECTION, [])
     assert len(await a.retrieve(COLLECTION, [str(point_id)])) == 1
+
+
+@pytest.mark.asyncio
+async def test_retrieve_from_a_missing_collection_returns_no_rows(adapters):
+    a, _ = adapters
+    assert await a.retrieve("DatasetRoute_text", [str(uuid4())]) == []
+    assert await a.retrieve("DatasetRoute_text", [str(uuid4())], include_vector=True) == []
+
+
+class _RacingClient:
+    """A client whose collection appears between the existence check and the create."""
+
+    def __init__(self, exists_after_failure: bool):
+        self.exists = [False, exists_after_failure]
+        self.payload_indexes = 0
+
+    async def collection_exists(self, collection_name):
+        return self.exists.pop(0)
+
+    async def create_collection(self, **kwargs):
+        raise RuntimeError("409 Conflict: collection already exists")
+
+    async def create_payload_index(self, **kwargs):
+        self.payload_indexes += 1
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_create_collection_tolerates_a_concurrent_create(adapters, monkeypatch):
+    a, _ = adapters
+    client = _RacingClient(exists_after_failure=True)
+    monkeypatch.setattr(a, "get_qdrant_client", lambda: client)
+
+    await a.create_collection(COLLECTION)
+
+    assert client.payload_indexes == 1
+
+
+@pytest.mark.asyncio
+async def test_create_collection_raises_when_the_collection_was_not_created(adapters, monkeypatch):
+    a, _ = adapters
+    monkeypatch.setattr(a, "get_qdrant_client", lambda: _RacingClient(exists_after_failure=False))
+
+    with pytest.raises(RuntimeError):
+        await a.create_collection(COLLECTION)
