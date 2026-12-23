@@ -109,6 +109,12 @@ poetry run python ./examples/example.py
 | `cognee-community-hybrid-adapter-falkor`     | Hybrid   | FalkorDB hybrid database adapter for cognee        |
 | `cognee-community-hybrid-adapter-neptune`    | Hybrid   | Amazon Neptune graph and Neptune Analytics hybrid adapters for cognee |
 
+## Data-source connectors
+
+| Package Name | Source | Description |
+|--------------|--------|-------------|
+| [`cognee-community-connector-airtable`](packages/connector/airtable/README.md) | Airtable | Records, table schema, and comments with incremental document emission and deletion reconciliation |
+
 ## Custom Packages
 
 ### Contentful connector
