@@ -27,27 +27,29 @@ class NetworkXAdapter(GraphDBInterface):
     management, persistence, and auxiliary functionalities.
     """
 
-    _instance = None
-    graph = None  # Class variable to store the singleton instance
+    _instances: dict = {}
+    graph = None
 
     #:TODO: Since networkx is not a real database these params dont make sense but they are
     #:TODO: needed for now because of cognee third party graph db interface handling.
     #:TODO: We have to find a better solution
     def __new__(
         cls,
-        graph_database_url,
-        graph_database_username,
-        graph_database_password,
-        database_name,
+        graph_database_url=None,
+        graph_database_username=None,
+        graph_database_password=None,
+        database_name="",
         **kwargs,
     ):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance.graph_database_url = graph_database_url
-            cls._instance.graph_database_username = graph_database_username
-            cls._instance.graph_database_password = graph_database_password
-            cls._instance.database_name = database_name if database_name else "cognee_graph"
-        return cls._instance
+        # One live handle per configured store: constructing a handle for a
+        # different database must not retarget existing handles, and
+        # reconstructing the same store must not reset its graph.
+        key = database_name if database_name else "cognee_graph"
+        if key not in cls._instances:
+            instance = super().__new__(cls)
+            instance._initialized = False
+            cls._instances[key] = instance
+        return cls._instances[key]
 
     def __init__(
         self,
@@ -57,6 +59,9 @@ class NetworkXAdapter(GraphDBInterface):
         database_name="",
         **kwargs,
     ):
+        if getattr(self, "_initialized", False):
+            return
+        self._initialized = True
         self.database_name = database_name if database_name else "cognee_graph"
         self.filename = f"{self.database_name}.pkl"
         self.graph = nx.MultiDiGraph()
