@@ -99,6 +99,7 @@ poetry run python ./examples/example.py
 | `cognee-community-vector-adapter-redis`      | Vector   | Redis vector database adapter for cognee           |
 | `cognee-community-vector-adapter-valkey`     | Vector   | Valkey vector database adapter for cognee          |
 | `cognee-community-vector-adapter-weaviate`   | Vector   | Weaviate vector database adapter for cognee        |
+| `cognee-community-graph-adapter-hydradb`    | Graph    | HydraDB graph database adapter for cognee          |
 | `cognee-community-graph-adapter-memgraph`    | Graph    | Memgraph graph database adapter for cognee         |
 | `cognee-community-graph-adapter-networkx`    | Graph    | Networkx graph database adapter for cognee         |
 | `cognee-community-graph-adapter-spanner`    | Graph    | Google Cloud Spanner (Spanner Graph) adapter for cognee |

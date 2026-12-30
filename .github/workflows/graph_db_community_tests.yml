@@ -74,6 +74,14 @@ jobs:
     uses: ./.github/workflows/test_memgraph.yml
     secrets: inherit
 
+  test-hydradb:
+    name: "HydraDB Community Adapter Test"
+    if: ${{ inputs.databases == 'all' || contains(inputs.databases, 'hydradb') }}
+    with:
+      event-type: ${{ inputs.event-type }}
+    uses: ./.github/workflows/test_hydradb.yml
+    secrets: inherit
+
   test-falkordb:
     name: "FalkorDB Community Adapter Test"
     if: ${{ inputs.databases == 'all' || contains(inputs.databases, 'falkordb') }}

@@ -15,6 +15,9 @@ install.log
 cognee_graph.pkl
 # Env config
 .env
+# Local HydraDB dev node (token + store). Not part of the adapter.
+.hydradb/
+packages/graph/hydradb/examples/docker/auth-token
 
 # Cognee system
 # for backward compatibility

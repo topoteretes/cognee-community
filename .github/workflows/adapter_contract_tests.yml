@@ -39,6 +39,7 @@ jobs:
       matrix:
         package:
           - packages/graph/arcadedb
+          - packages/graph/hydradb
           - packages/graph/memgraph
           - packages/graph/networkx
           - packages/graph/pggraph

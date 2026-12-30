@@ -1,0 +1,100 @@
+name: Test HydraDB Community Adapter
+
+# Integration tests against a HydraDB dev node. No LLM secrets: the tests
+# construct HydraDBAdapter directly.
+#
+# The image needs a token file mounted into the container. A GitHub Actions
+# services: block cannot do that, so the job starts the container itself.
+#
+# examples/example.py (add → cognify → search) needs LLM_API_KEY. This
+# workflow does not run it. A fork PR does not have that secret, and a job
+# that failed closed without the key would not say anything about the adapter.
+
+on:
+  workflow_call:
+    inputs:
+      event-type:
+        required: false
+        type: string
+        default: "regular-testing-event"
+    secrets:
+      LLM_MODEL:
+        required: true
+      LLM_ENDPOINT:
+        required: true
+      LLM_API_KEY:
+        required: true
+      LLM_API_VERSION:
+        required: true
+      EMBEDDING_MODEL:
+        required: true
+      EMBEDDING_ENDPOINT:
+        required: true
+      EMBEDDING_API_KEY:
+        required: true
+      EMBEDDING_API_VERSION:
+        required: true
+  workflow_dispatch:
+  pull_request:
+    branches: [ main, dev ]
+    paths:
+      - 'packages/graph/hydradb/**'
+
+concurrency:
+  group: hydradb-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-hydradb:
+    name: "HydraDB Community Adapter Test"
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Community Setup
+        uses: ./.github/actions/community_setup
+        with:
+          python-version: '3.11.x'
+          package-path: packages/graph/hydradb
+          event-type: ${{ inputs.event-type }}
+
+      - name: Start HydraDB
+        run: |
+          mkdir -p "$RUNNER_TEMP/hydradb/store"
+          printf '%s\n' 'local-development-token-32-bytes' > "$RUNNER_TEMP/hydradb/auth-token"
+          chmod 600 "$RUNNER_TEMP/hydradb/auth-token"
+          sudo chown -R 10001:10001 "$RUNNER_TEMP/hydradb/store" "$RUNNER_TEMP/hydradb/auth-token"
+          docker run -d --name hydradb \
+            -p 127.0.0.1:7687:7687 -p 127.0.0.1:8443:8443 -p 127.0.0.1:9090:9090 \
+            -v "$RUNNER_TEMP/hydradb/store:/data" \
+            -v "$RUNNER_TEMP/hydradb/auth-token:/run/secrets/auth-token:ro" \
+            -e CLOUD_PROVIDER=local -e LOCAL_PATH=/data \
+            -e GRAPH_NAMESPACE=default -e GRAPH_ID=default \
+            -e GRAPH_CELL_ID=cell-0 -e GRAPH_CELLS=cell-0 -e GRAPH_NODE_ID=node-0 \
+            -e GRAPH_ADVERTISED_BOLT_ADDR=127.0.0.1:7687 \
+            -e GRAPH_BOLT_NODE_ADDRESSES=node-0=127.0.0.1:7687 \
+            -e GRAPH_AUTH_TOKEN_FILE=/run/secrets/auth-token -e GRAPH_ALLOW_PLAINTEXT=true \
+            ghcr.io/hydra-db/hydradb:latest
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9090/readyz || true)
+            if [ "$code" = "200" ]; then
+              echo "HydraDB is ready"
+              docker image inspect --format '{{index .RepoDigests 0}} {{index .Config.Labels "org.opencontainers.image.version"}}' ghcr.io/hydra-db/hydradb:latest || true
+              exit 0
+            fi
+            echo "Waiting for HydraDB ($code)..."
+            sleep 2
+          done
+          echo "HydraDB did not become ready" >&2
+          docker logs hydradb >&2 || true
+          exit 1
+
+      - name: Run HydraDB Adapter Tests
+        env:
+          GRAPH_DATABASE_URL: 'bolt://127.0.0.1:7687'
+          GRAPH_DATABASE_USERNAME: 'neo4j'
+          GRAPH_DATABASE_PASSWORD: 'local-development-token-32-bytes'
+          HYDRADB_GRAPH_ID: 'default'
+        working-directory: ./packages/graph/hydradb
+        run: poetry run pytest tests/unit tests/integration -q

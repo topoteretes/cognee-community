@@ -1,0 +1,45 @@
+# Single-node HydraDB for local development. The image runs as uid 10001.
+# Create the token file before `up` (mode 0600, owned by 10001 on Linux):
+#
+#   printf '%s\n' 'local-development-token-32-bytes' > auth-token
+#   chmod 600 auth-token
+#   sudo chown 10001:10001 auth-token          # Linux bind mounts
+#
+# Then: docker compose -f examples/docker/docker-compose.yml up -d
+# Ready when `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9090/readyz`
+# prints 200. The body is empty.
+#
+# Bolt: bolt://127.0.0.1:7687, any username, token as the password, database "default".
+# This recipe stores the graph in a Docker volume (CLOUD_PROVIDER=local). A deployed
+# HydraDB node uses S3-compatible object storage instead; see the HydraDB README.
+services:
+  hydradb:
+    image: ghcr.io/hydra-db/hydradb:latest
+    container_name: cognee-community-hydradb
+    ports:
+      - "127.0.0.1:7687:7687"
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:9090:9090"
+    environment:
+      CLOUD_PROVIDER: local
+      LOCAL_PATH: /data
+      GRAPH_NAMESPACE: default
+      GRAPH_ID: default
+      GRAPH_CELL_ID: cell-0
+      GRAPH_CELLS: cell-0
+      GRAPH_NODE_ID: node-0
+      GRAPH_ADVERTISED_BOLT_ADDR: 127.0.0.1:7687
+      GRAPH_BOLT_NODE_ADDRESSES: node-0=127.0.0.1:7687
+      GRAPH_AUTH_TOKEN_FILE: /run/secrets/auth-token
+      GRAPH_ALLOW_PLAINTEXT: "true"
+    volumes:
+      - hydradb-data:/data
+      - ./auth-token:/run/secrets/auth-token:ro
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7687"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  hydradb-data:

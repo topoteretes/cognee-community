@@ -9,7 +9,7 @@ currently `cognee==1.6.17`).
 Every graph/vector/hybrid adapter package structures its tests as:
 
 - **unit** (`tests/unit/`) — offline contract tests plus any mocked/pure-logic
-  suites. No services, no secrets. Runs for **all 24 adapter packages** on
+  suites. No services, no secrets. Runs for **all 27 adapter packages** on
   every PR via `adapter_contract_tests.yml` (see
   `packages/shared/contract_suite/README.md`). This is the always-on signal,
   including for adapters whose backing service is cloud-only (Pinecone, Moss,
@@ -25,7 +25,7 @@ Every graph/vector/hybrid adapter package structures its tests as:
 - `community_test_suite.yml` — main workflow that runs everything: contract
   tests + vector/graph fan-outs + pipelines/retrievers/tasks. Triggers on push
   to `main`/`dev`, `repository_dispatch: new-main-release`, and manual dispatch.
-- `adapter_contract_tests.yml` — 23-package matrix running `pytest tests/unit`
+- `adapter_contract_tests.yml` — 27-package matrix running `pytest tests/unit`
   per package. No secrets needed; safe on fork PRs.
 - `vector_db_community_tests.yml` — reusable fan-out for vector adapter tests
 - `graph_db_community_tests.yml` — reusable fan-out for graph adapter tests
@@ -36,9 +36,11 @@ Every graph/vector/hybrid adapter package structures its tests as:
 - `test_qdrant.yml`, `test_redis.yml`, `test_valkey.yml`, `test_milvus.yml`,
   `test_opensearch.yml`, `test_elasticsearch.yml`, `test_singlestore.yml`,
   `test_weaviate.yml` (hosted, needs `WEAVIATE_API_URL`/`WEAVIATE_API_KEY`) — vector
-- `test_memgraph.yml`, `test_falkordb.yml`, `test_turingdb.yml`,
+- `test_memgraph.yml`, `test_hydradb.yml`, `test_falkordb.yml`, `test_turingdb.yml`,
   `test_pggraph.yml` — graph (NetworkX runs inline in
-  `graph_db_community_tests.yml`; it needs no server)
+  `graph_db_community_tests.yml`; it needs no server). `test_hydradb.yml`
+  starts a HydraDB container in a run step and runs the unit and integration
+  tiers; it does not run `examples/example.py`, which needs an LLM key.
 - `test_duckdb.yml` — hybrid (in-process, no service)
 - `test_codify.yml` — codify pipeline
 
