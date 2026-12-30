@@ -457,7 +457,7 @@ def _file_to_row(service, file_meta: dict[str, Any], config: _DriveConfig) -> di
         return None
 
     # Document-mode row contract: {id, title, content, url}. resolve_dlt_sources
-    # tags these rows external_metadata["source"]="google_drive" (see the
+    # tags these rows system_metadata["source"]="google_drive" (see the
     # DOCUMENT_SOURCE_ATTR marker below), so each file flows through normal
     # cognify (LLM graph extraction) rather than the relational schema path.
     return {

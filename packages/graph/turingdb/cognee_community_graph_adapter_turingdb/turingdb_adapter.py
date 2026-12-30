@@ -306,6 +306,8 @@ class TuringDBAdapter(GraphDBInterface):
         nodes: Union[List[Node], List[DataPoint]],
         source_ref_key: Optional[str] = None,
         pipeline_run_id: Optional[str] = None,
+        *,
+        replace: bool = False,
     ) -> None:
         if not nodes:
             return
@@ -339,6 +341,14 @@ class TuringDBAdapter(GraphDBInterface):
             exists_query = f"MATCH (n {{id: {self._format_value(str(node_id))}}}) RETURN n"
             exists_result = await self.query(exists_query)
             if exists_result:
+                if replace:
+                    assignments = ", ".join(
+                        f"n.{self._quote_identifier(key)} = {self._format_value(value)}"
+                        for key, value in serialized_properties.items()
+                    )
+                    queries.append(
+                        f"MATCH (n {{id: {self._format_value(str(node_id))}}}) SET {assignments}"
+                    )
                 continue
 
             queries.append(f"CREATE (:{label} {{{property_fragments}}})")
@@ -915,7 +925,10 @@ class TuringDBAdapter(GraphDBInterface):
         return connections
 
     async def get_filtered_graph_data(
-        self, attribute_filters: List[Dict[str, List[Union[str, int]]]]
+        self,
+        attribute_filters: List[Dict[str, List[Union[str, int]]]],
+        *,
+        include_edges: bool = True,
     ) -> Tuple[List[Node], List[EdgeData]]:
         if not attribute_filters or await self.is_empty():
             return [], []
@@ -948,6 +961,9 @@ class TuringDBAdapter(GraphDBInterface):
                 props = {"id": row.get("id")}
             node_id = props.get("id") or row.get("id")
             nodes.append((node_id, props))
+
+        if not include_edges:
+            return (nodes, [])
 
         edges_query = (
             f"MATCH (n)-[r]->(m) "

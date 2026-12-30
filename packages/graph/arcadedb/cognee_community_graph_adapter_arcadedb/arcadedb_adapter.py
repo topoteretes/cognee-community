@@ -108,6 +108,8 @@ class ArcadeDBAdapter(GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         query = """
         UNWIND $nodes AS node
@@ -625,7 +627,12 @@ class ArcadeDBAdapter(GraphDBInterface):
 
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         where_clauses = []
         for attribute, values in attribute_filters[0].items():
             values_str = ", ".join(
@@ -643,6 +650,8 @@ class ArcadeDBAdapter(GraphDBInterface):
         result_nodes = await self.query(query_nodes)
 
         nodes = [(record["id"], record["properties"]) for record in result_nodes]
+        if not include_edges:
+            return (nodes, [])
 
         query_edges = f"""
         MATCH (n)-[r]->(m)

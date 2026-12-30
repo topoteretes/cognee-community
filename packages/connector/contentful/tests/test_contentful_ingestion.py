@@ -222,12 +222,13 @@ async def _snapshot(dataset_name=DATASET):
 
 async def _assert_present(*markers, dataset=DATASET):
     nodes, _, vectors = await _snapshot(dataset)
-    graph_text = json.dumps(nodes, default=str)
-    vector_text = json.dumps(vectors, default=str)
+    # cognee stores entity names lowercased, so the markers are matched without case.
+    graph_text = json.dumps(nodes, default=str).lower()
+    vector_text = json.dumps(vectors, default=str).lower()
     assert nodes and vectors, "remember must populate both real stores"
     for marker in markers:
-        assert marker in graph_text
-        assert marker in vector_text
+        assert marker.lower() in graph_text
+        assert marker.lower() in vector_text
 
 
 async def _assert_absent(*markers, dataset=DATASET):
@@ -236,10 +237,12 @@ async def _assert_absent(*markers, dataset=DATASET):
         Path(unquote(urlsplit(record.raw_data_location).path)).read_text() for record in records
     )
     nodes, edges, vectors = await _snapshot(dataset)
+    graph_text = json.dumps((nodes, edges), default=str).lower()
+    vector_text = json.dumps(vectors, default=str).lower()
     for marker in markers:
         assert marker not in relational_text
-        assert marker not in json.dumps((nodes, edges), default=str)
-        assert marker not in json.dumps(vectors, default=str)
+        assert marker.lower() not in graph_text
+        assert marker.lower() not in vector_text
 
 
 async def _search_text(query, dataset=DATASET):

@@ -332,16 +332,17 @@ class RedisAdapter(VectorDBInterface):
         )
 
     async def retrieve(
-        self, collection_name: str, data_point_ids: list[str]
-    ) -> list[dict[str, Any]]:
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ) -> list[ScoredResult]:
         """Retrieve data points by their IDs.
 
         Args:
             collection_name: Name of the collection to retrieve from.
             data_point_ids: List of data point IDs to retrieve.
+            include_vector: Also return the stored embedding, under ``payload["vector"]``.
 
         Returns:
-            List of retrieved data point payloads.
+            The found rows as ScoredResult (id, payload, score 0).
         """
         index = self._get_index(collection_name)
         try:
@@ -357,7 +358,23 @@ class RedisAdapter(VectorDBInterface):
                             payload = json.loads(payload)
                         except json.JSONDecodeError:
                             pass
-                    results.append(payload if isinstance(payload, dict) else doc)
+                    payload = payload if isinstance(payload, dict) else doc
+                    if include_vector:
+                        vector = doc.get("vector") if isinstance(doc, dict) else None
+                        payload = {
+                            **payload,
+                            "vector": [float(value) for value in vector]
+                            if isinstance(vector, (list, tuple))
+                            else None,
+                        }
+                    # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+                    results.append(
+                        ScoredResult(
+                            id=parse_id(str(data_id)),
+                            payload=payload,
+                            score=0,
+                        )
+                    )
 
             return results
 

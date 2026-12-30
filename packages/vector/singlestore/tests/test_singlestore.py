@@ -104,7 +104,8 @@ async def test_adapter_lifecycle_and_filters():
     assert await adapter_a.has_collection(collection_name)
 
     retrieved = await adapter_a.retrieve(collection_name, [str(nlp_id), str(hybrid_id)])
-    assert {payload["id"] for payload in retrieved} == {nlp_id, hybrid_id}
+    assert {row.payload["id"] for row in retrieved} == {nlp_id, hybrid_id}
+    assert {str(row.id) for row in retrieved} == {str(nlp_id), str(hybrid_id)}
 
     search_results = await adapter_a.search(
         collection_name,

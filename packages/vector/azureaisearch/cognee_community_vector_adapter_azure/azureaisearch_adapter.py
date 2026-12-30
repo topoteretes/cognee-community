@@ -248,7 +248,13 @@ class AzureAISearchAdapter(VectorDBInterface):
                 for doc in failed_docs:
                     logger.error(f"Document {doc.key} failed: {doc.error_message}")
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]) -> list[ScoredResult]:
+    async def retrieve(
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
+    ) -> list[ScoredResult]:
         """Retrieve documents by their IDs."""
         sanitized_name = self._sanitize_index_name(collection_name)
 
@@ -278,6 +284,9 @@ class AzureAISearchAdapter(VectorDBInterface):
                         except (ValueError, SyntaxError):
                             # If both fail, use empty dict
                             payload = {}
+
+                    if include_vector and isinstance(payload, dict):
+                        payload = {**payload, "vector": document.get("vector")}
 
                     results.append(
                         ScoredResult(

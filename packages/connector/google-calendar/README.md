@@ -10,7 +10,7 @@ written into the content, so the same person is linked across meetings.
 
 ## Requirements
 
-- cognee **1.6.3** (pinned). The connector relies on table-scoped document cleanup
+- cognee **1.6.17** or later (below 2). The connector relies on table-scoped document cleanup
   (`DOCUMENT_SYNC_VERSION`), `PIPELINE_SCOPE_ATTR`, `guarded_rows`, and reuses cognee's
   Google OAuth settings (`cognee.modules.integrations.google.GoogleSettings`).
 - Python 3.11 to 3.13.

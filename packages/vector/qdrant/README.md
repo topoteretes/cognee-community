@@ -51,6 +51,32 @@ owning dataset. Re-ingesting a point writes its dataset-specific ID and then
 removes that dataset's legacy copy. Data overwritten by an older adapter must
 be re-ingested from its source; this change cannot recover it automatically.
 
+## Upgrading datasets built with the local default embedding model
+
+cognee 1.6.17 changed the default local embedding model (the one used when no
+LLM key and no embedding settings are configured) from `BAAI/bge-small-en-v1.5`
+(384 dimensions) to a 1,024-dimension model. This adapter cannot re-embed stored
+vectors, so a dataset built with the previous default has to keep that model.
+Set it explicitly before upgrading:
+
+```dotenv
+EMBEDDING_PROVIDER=fastembed
+EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+Without it, cognee refuses the upgrade: the embedding migration fails with a message
+naming these settings, and writes stay blocked until they are set. Searching a
+collection with a model of another width raises an error that names both widths.
+With these settings, reads work again and a failed migration passes when it is
+run again. Deployments that configure an embedding model are not affected.
+
+## Edge-text vectors after upgrading
+
+cognee 1.6.12 stopped reading the `EdgeType_relationship_name` collection. On the
+first write after the upgrade, cognee's migration removes this dataset's rows from
+it (`delete_collection`). Datasets share the physical collection, so it is dropped
+only once no dataset has a row left in it.
+
 ## Quantization
 
 The adapter supports Qdrant's quantization methods, including TurboQuant (introduced in Qdrant 1.18). Quantization compresses stored vectors and reduces memory cost; it is disabled by default.

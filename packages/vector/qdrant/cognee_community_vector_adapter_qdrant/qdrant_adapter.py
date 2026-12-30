@@ -3,13 +3,16 @@ import os
 from typing import Any, List, Optional
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from cognee.exceptions import CogneeConfigurationError
 from cognee.infrastructure.databases.exceptions import MissingQueryParameterError
 from cognee.infrastructure.databases.vector import VectorDBInterface
+from cognee.infrastructure.databases.vector.collection_vector_length import model_length_widths
 from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
     EmbeddingEngine,
 )
 from cognee.infrastructure.databases.vector.exceptions import CollectionNotFoundError
 from cognee.infrastructure.databases.vector.models.ScoredResult import ScoredResult
+from cognee.infrastructure.databases.vector.stored_vector_size import choose_stored_vector_size
 from cognee.infrastructure.engine import DataPoint
 from cognee.infrastructure.engine.utils import parse_id
 from cognee.shared.logging_utils import get_logger
@@ -134,21 +137,29 @@ class QDrantAdapter(VectorDBInterface):
             client = self.get_qdrant_client()
 
             if not await client.collection_exists(collection_name):
-                await client.create_collection(
-                    collection_name=collection_name,
-                    vectors_config={
-                        "text": models.VectorParams(
-                            size=self.embedding_engine.get_vector_size(),
-                            distance=models.Distance.COSINE,
-                        )
-                    },
-                    # With this config definition, we avoid creating a global index
-                    hnsw_config=models.HnswConfigDiff(
-                        payload_m=16,
-                        m=0,
-                    ),
-                    quantization_config=build_quantization_config(),
-                )
+                try:
+                    await client.create_collection(
+                        collection_name=collection_name,
+                        vectors_config={
+                            "text": models.VectorParams(
+                                size=self.embedding_engine.get_vector_size(),
+                                distance=models.Distance.COSINE,
+                            )
+                        },
+                        # With this config definition, we avoid creating a global index
+                        hnsw_config=models.HnswConfigDiff(
+                            payload_m=16,
+                            m=0,
+                        ),
+                        quantization_config=build_quantization_config(),
+                    )
+                except Exception:
+                    # The lock is per adapter instance, and datasets share the
+                    # physical collection: another instance can create it between
+                    # the check above and this call (HTTP 409). That is the state
+                    # this method is asked for; any other failure is raised.
+                    if not await client.collection_exists(collection_name):
+                        raise
                 # This index co-locates vectors from the same dataset together,
                 # which can improve performance
                 await client.create_payload_index(
@@ -245,16 +256,32 @@ class QDrantAdapter(VectorDBInterface):
             ],
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
+    ):
         if not data_point_ids:
             return []
         original_ids = [str(UUID(str(point_id))) for point_id in data_point_ids]
         scoped_ids = [self._point_id(point_id) for point_id in original_ids]
         client = self.get_qdrant_client()
         try:
-            results = await client.retrieve(
-                collection_name, list(dict.fromkeys(original_ids + scoped_ids)), with_payload=True
-            )
+            try:
+                results = await client.retrieve(
+                    collection_name,
+                    list(dict.fromkeys(original_ids + scoped_ids)),
+                    with_payload=True,
+                    with_vectors=include_vector,
+                )
+            except Exception:
+                # A collection that was never written holds no rows (HTTP 404
+                # here; the core adapters return [] too). Anything else is raised.
+                if not await client.collection_exists(collection_name):
+                    return []
+                raise
             # Retain legacy reads, but never return another dataset's points.
             by_id = {}
             for result in results:
@@ -264,7 +291,13 @@ class QDrantAdapter(VectorDBInterface):
                 if original_id not in original_ids:
                     continue
                 if original_id not in by_id or str(result.id) == self._point_id(original_id):
-                    by_id[original_id] = result.model_copy(update={"id": original_id})
+                    update: dict = {"id": original_id}
+                    if include_vector:
+                        vector = result.vector
+                        if isinstance(vector, dict):
+                            vector = vector.get("text")
+                        update["payload"] = {**result.payload, "vector": vector}
+                    by_id[original_id] = result.model_copy(update=update)
             return list(by_id.values())
         finally:
             await client.close()
@@ -358,8 +391,27 @@ class QDrantAdapter(VectorDBInterface):
             ]
         except Exception as e:
             logger.error(f"Error in Qdrant search: {e}", exc_info=True)
+            stored_size = None
             if client:
+                try:
+                    stored_size = await self._collection_vector_size(client, collection_name)
+                except Exception:
+                    stored_size = None
                 await client.close()
+            if stored_size is not None and stored_size != len(query_vector):
+                # Every search of this collection fails the same way, so an empty
+                # result would make stored memories look missing.
+                raise CogneeConfigurationError(
+                    message=(
+                        f"Qdrant collection '{collection_name}' holds {stored_size}-dimensional "
+                        f"vectors, but the configured embedding model produces "
+                        f"{len(query_vector)} dimensions."
+                    ),
+                    remediation=(
+                        "Set EMBEDDING_PROVIDER and EMBEDDING_MODEL back to the model that built "
+                        "this store, or delete the stored data (cognee.prune) and ingest it again."
+                    ),
+                ) from e
             return []
 
     async def batch_search(
@@ -490,6 +542,71 @@ class QDrantAdapter(VectorDBInterface):
                 await client.delete_collection(collection_name=collection.name)
 
         await client.close()
+
+    def _dataset_filter(self) -> models.Filter:
+        return models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="database_name", match=models.MatchValue(value=self.database_name)
+                )
+            ]
+        )
+
+    @staticmethod
+    async def _collection_vector_size(
+        client: AsyncQdrantClient, collection_name: str
+    ) -> int | None:
+        """The width the collection was created with, or None when it cannot be read."""
+        vectors = (await client.get_collection(collection_name)).config.params.vectors
+        params = vectors.get("text") if isinstance(vectors, dict) else vectors
+        size = getattr(params, "size", None)
+        return size if isinstance(size, int) else None
+
+    async def delete_collection(self, collection_name: str) -> None:
+        """Remove this dataset's rows from a collection; a missing collection is not an error.
+
+        Datasets share the physical collection, so only the points of this
+        adapter's ``database_name`` are deleted. The collection itself is dropped
+        once no dataset has a point left in it, as ``prune`` does.
+        """
+        async with self.VECTOR_DB_LOCK:
+            client = self.get_qdrant_client()
+            try:
+                if not await client.collection_exists(collection_name):
+                    return
+                await client.delete(
+                    collection_name,
+                    points_selector=models.FilterSelector(filter=self._dataset_filter()),
+                    wait=True,
+                )
+                remaining_points = await client.count(collection_name=collection_name, exact=True)
+                if remaining_points.count == 0:
+                    await client.delete_collection(collection_name=collection_name)
+            finally:
+                await client.close()
+
+    async def get_stored_vector_size(self) -> int | None:
+        """Width of the vectors this dataset already holds, or None when it holds none.
+
+        Only collections in which this dataset has points are read
+        (``get_collection_names``): the physical collections are shared, and
+        another dataset's collection says nothing about this one's vectors.
+        cognee uses the answer to refuse an embedding model whose vectors the
+        stored ones cannot be searched with.
+        """
+        collection_names = await self.get_collection_names()
+        if not collection_names:
+            return None
+        client = self.get_qdrant_client()
+        try:
+            widths = []
+            for collection_name in collection_names:
+                size = await self._collection_vector_size(client, collection_name)
+                if size is not None:
+                    widths.append((collection_name, size))
+        finally:
+            await client.close()
+        return choose_stored_vector_size(model_length_widths(widths), "Qdrant")
 
     async def get_collection_names(self) -> list[str]:
         """

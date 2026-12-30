@@ -173,8 +173,8 @@ class SingleStoreAdapter(VectorDBInterface):
         )
 
     async def retrieve(
-        self, collection_name: str, data_point_ids: list[str]
-    ) -> list[dict[str, Any]]:
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ) -> list[ScoredResult]:
         if not data_point_ids or not await self.has_collection(collection_name):
             return []
 
@@ -182,7 +182,7 @@ class SingleStoreAdapter(VectorDBInterface):
         placeholders = ", ".join(["%s"] * len(data_point_ids))
         rows = await self._fetch_all(
             f"""
-            SELECT id, payload
+            SELECT id, payload{", vector" if include_vector else ""}
             FROM {self._quote_identifier(table_name)}
             WHERE database_name = %s AND id IN ({placeholders})
             """,
@@ -191,8 +191,18 @@ class SingleStoreAdapter(VectorDBInterface):
         payload_by_id = {
             str(row["id"]): self._payload_with_id(row["payload"], str(row["id"])) for row in rows
         }
+        if include_vector:
+            for row in rows:
+                vector = row.get("vector")
+                if isinstance(vector, (str, bytes, bytearray)):
+                    # The connection projects vectors as JSON text (see _connect).
+                    vector = json.loads(vector)
+                payload_by_id[str(row["id"])]["vector"] = (
+                    [float(value) for value in vector] if vector is not None else None
+                )
+        # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
         return [
-            payload_by_id[str(data_id)]
+            ScoredResult(id=parse_id(str(data_id)), payload=payload_by_id[str(data_id)], score=0)
             for data_id in data_point_ids
             if str(data_id) in payload_by_id
         ]

@@ -6,12 +6,11 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "turbopuffer>=0.5.0",
-    "cognee==1.6.1",
-    # Transitive via cognee; pinned to the version cognee 1.6.1 locks, so CI
-    # resolves the litellm the upstream release was tested against. cognee 1.6.x
-    # caps the range itself (>=1.83.7,<1.97.0); 1.96.2 ships abi3 wheels that
-    # install on every Python this package supports.
-    "litellm==1.96.2",
+    "cognee==1.6.17",
+    # Transitive via cognee; pinned to the version cognee 1.6.17 locks, so CI
+    # resolves the litellm the upstream release was tested against. cognee 1.6.17
+    # requires >=1.102.2,<2.0.0 (1.97.0 through 1.100.x do not import on Python 3.10).
+    "litellm==1.105.0",
     "python-dotenv>=1.0.0",
 ]
 

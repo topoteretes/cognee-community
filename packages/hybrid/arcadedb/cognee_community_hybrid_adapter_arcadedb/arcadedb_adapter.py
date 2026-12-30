@@ -464,6 +464,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         if not nodes:
             return []
@@ -841,9 +843,15 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         edges = [(r["source"], r["target"], r["type"], r["properties"]) for r in edges_result]
         return nodes, edges
 
-    async def get_filtered_graph_data(self, attribute_filters):
+    async def get_filtered_graph_data(
+        self,
+        attribute_filters,
+        *,
+        include_edges: bool = True,
+    ):
         if not attribute_filters:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         where_clauses_n = []
         where_clauses_m = []
@@ -860,7 +868,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
                 params[param_name] = normalized
 
         if not where_clauses_n:
-            return await self.get_graph_data()
+            nodes, edges = await self.get_graph_data()
+            return nodes, (edges if include_edges else [])
 
         node_where = " AND ".join(where_clauses_n)
         edge_where = f"{' AND '.join(where_clauses_n)} AND {' AND '.join(where_clauses_m)}"
@@ -871,6 +880,8 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
         )
         nodes = [(r["id"], r["properties"]) for r in result_nodes]
 
+        if not include_edges:
+            return (nodes, [])
         result_edges = await self._cypher_projection(
             f"MATCH (n)-[r]->(m) WHERE {edge_where} "
             "RETURN n.id AS source, m.id AS target, "
@@ -1168,12 +1179,45 @@ class ArcadeDBAdapter(VectorDBInterface, GraphDBInterface):
             data_points,
         )
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
-        """Retrieve data points by their IDs."""
-        return await self._cypher(
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[str], *, include_vector: bool = False
+    ):
+        """Retrieve data points by their IDs.
+
+        With ``include_vector`` each payload also carries the embedding stored for the
+        collection's field (``<Label>_<field>`` is ``<field>_vector`` on the node)
+        under ``"vector"``.
+        """
+        rows = await self._cypher(
             "MATCH (node) WHERE node.id IN $node_ids RETURN node",
             {"node_ids": [str(dp_id) for dp_id in data_point_ids]},
         )
+        results = []
+        for row in rows:
+            # Bolt rows are the node's properties; HTTP rows nest them under "node".
+            properties = row
+            if "id" not in properties and isinstance(row.get("node"), dict):
+                properties = row["node"]
+            if properties.get("id") is None:
+                continue
+            payload = {
+                key: value
+                for key, value in properties.items()
+                if not key.startswith("@") and not key.endswith("_vector")
+            }
+            if include_vector:
+                _, _, attribute_name = collection_name.partition("_")
+                vector = properties.get(f"{attribute_name}_vector")
+                payload["vector"] = (
+                    [float(value) for value in vector]
+                    if isinstance(vector, (list, tuple))
+                    else None
+                )
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(properties["id"])), payload=payload, score=0)
+            )
+        return results
 
     async def search(
         self,

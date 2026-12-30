@@ -5,7 +5,7 @@ description = "Package containing custom cognee tasks for searching the web usin
 readme = "README.md"
 requires-python = ">=3.11,<=3.13"
 dependencies = [
-    "cognee==0.5.3",
+    "cognee==1.6.17",
     "exa-py>=2.0.0",
 ]
 

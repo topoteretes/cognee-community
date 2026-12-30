@@ -2,10 +2,21 @@
 
 import asyncio
 import importlib
+import inspect
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from test_postman import FakeClient, source
+
+# cognee >= 1.6.13 keys the dlt staging database by dataset id.
+DATASET_ID = UUID(int=1)
+
+
+def _dataset_args(ingestion) -> tuple:
+    """The dataset arguments ingest_dlt_source takes on the installed cognee."""
+    takes_id = "dataset_id" in inspect.signature(ingestion.ingest_dlt_source).parameters
+    return ("dataset", DATASET_ID) if takes_id else ("dataset",)
 
 
 @pytest.fixture
@@ -35,6 +46,12 @@ def ingestion(tmp_path, monkeypatch):
             }
         ),
     )
+
+    async def _dataset_exists(dataset_id):
+        return None
+
+    # The staging run checks the dataset row exists; these tests have no relational store.
+    monkeypatch.setattr(module, "_require_dataset", _dataset_exists, raising=False)
     factory = dlt.pipeline
     monkeypatch.setattr(
         dlt,
@@ -50,7 +67,7 @@ def test_cognee_reads_retained_and_empty_snapshots(ingestion):
     async def run(**kwargs):
         return await ingestion.ingest_dlt_source(
             source(client, **kwargs),
-            "dataset",
+            *_dataset_args(ingestion),
             primary_key="id",
             write_disposition="replace",
             max_rows_per_table=0,
@@ -91,7 +108,7 @@ def test_cognee_scopes_other_owner_snapshot(ingestion):
         )
         return await ingestion.ingest_dlt_source(
             src,
-            "dataset",
+            *_dataset_args(ingestion),
             write_disposition="replace",
             max_rows_per_table=0,
         )

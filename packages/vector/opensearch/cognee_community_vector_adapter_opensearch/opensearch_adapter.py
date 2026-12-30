@@ -256,7 +256,13 @@ class OpenSearchAdapter(VectorDBInterface):
         # Bulk insert
         await self.client.bulk(body=actions, refresh=True)
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[str]):
+    async def retrieve(
+        self,
+        collection_name: str,
+        data_point_ids: list[str],
+        *,
+        include_vector: bool = False,
+    ):
         """
         Retrieve data points by their IDs from a collection.
 
@@ -275,9 +281,10 @@ class OpenSearchAdapter(VectorDBInterface):
             try:
                 res = await self.client.get(index=index, id=id_)
                 source = res["_source"]
-                docs.append(
-                    ScoredResult(id=parse_id(source["id"]), payload=source["payload"], score=0)
-                )
+                payload = source["payload"]
+                if include_vector:
+                    payload = {**(payload or {}), "vector": source.get("vector")}
+                docs.append(ScoredResult(id=parse_id(source["id"]), payload=payload, score=0))
             except NotFoundError:
                 continue
         return docs

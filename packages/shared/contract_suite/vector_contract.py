@@ -1,10 +1,10 @@
-"""Offline conformance checks for community vector adapters against cognee 1.6.1.
+"""Offline conformance checks for community vector adapters against cognee 1.6.17.
 
 These assertions encode the exact call shapes cognee core uses when talking to
-a vector adapter, so a package's unit tier can prove 1.6.1 compatibility with
+a vector adapter, so a package's unit tier can prove 1.6.17 compatibility with
 no database, no network, and no API keys.
 
-Call-shape sources (cognee v1.6.1):
+Call-shape sources (cognee v1.6.17):
 - construction: cognee/infrastructure/databases/vector/create_vector_engine.py
   -> adapter(url=..., api_key=..., embedding_engine=..., database_name=...,
              vector_db_host=..., vector_db_port=..., vector_db_username=...,
@@ -27,6 +27,11 @@ Call-shape sources (cognee v1.6.1):
   -> score_by_ids(collection_name=..., data_point_ids=..., query_vector=...)
   VectorDBInterface's default raises NotImplementedError, which cognee catches,
   so an adapter only needs this shape when it overrides it.
+- stored vectors (1.6.6, optional): dataset routing and re-embedding call
+  retrieve(collection, ids, include_vector=True) and read payload["vector"].
+  cognee/modules/visualization/embedding_join.py treats the keyword in the
+  signature as the capability flag and re-embeds when it is absent, so an
+  adapter declares include_vector only when it returns the stored vector.
 """
 
 import inspect
@@ -74,12 +79,12 @@ def _bind(adapter_cls, method_name: str, *args, **kwargs):
     except TypeError as error:
         raise AssertionError(
             f"{adapter_cls.__name__}.{method_name}{signature} cannot be called as "
-            f"cognee 1.6.1 calls it (args={args}, kwargs={kwargs}): {error}"
+            f"cognee 1.6.17 calls it (args={args}, kwargs={kwargs}): {error}"
         ) from error
 
 
 def assert_vector_contract(adapter_cls, *, instantiate=True, constructor_kwargs=None):
-    """Assert that *adapter_cls* satisfies the cognee 1.6.1 vector adapter contract.
+    """Assert that *adapter_cls* satisfies the cognee 1.6.17 vector adapter contract.
 
     Parameters:
         adapter_cls: the adapter class registered via use_vector_adapter.
@@ -148,6 +153,13 @@ def assert_vector_contract(adapter_cls, *, instantiate=True, constructor_kwargs=
     _bind(adapter_cls, "create_collection", "DocumentChunk_text")
     _bind(adapter_cls, "create_data_points", "DocumentChunk_text", [])
     _bind(adapter_cls, "retrieve", "DocumentChunk_text", ["some-id"])
+    # Optional capability: when declared it must be keyword-callable and default off.
+    include_vector = inspect.signature(adapter_cls.retrieve).parameters.get("include_vector")
+    if include_vector is not None:
+        _bind(adapter_cls, "retrieve", "DocumentChunk_text", ["some-id"], include_vector=True)
+        assert include_vector.default is False, (
+            f"{adapter_cls.__name__}.retrieve must default include_vector to False"
+        )
     _bind(adapter_cls, "delete_data_points", "DocumentChunk_text", ["some-id"])
     _bind(adapter_cls, "has_collection", "DocumentChunk_text")
     _bind(adapter_cls, "prune")

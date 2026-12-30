@@ -11,6 +11,7 @@ from cognee.infrastructure.databases.vector.embeddings.EmbeddingEngine import (
 )
 from cognee.infrastructure.databases.vector.models.ScoredResult import ScoredResult
 from cognee.infrastructure.engine import DataPoint
+from cognee.infrastructure.engine.utils import parse_id
 from cognee.shared.logging_utils import get_logger
 from psycopg2.extras import RealDictCursor
 
@@ -352,8 +353,11 @@ class OpenGaussAdapter(VectorDBInterface):
         self,
         collection_name: str,
         data_point_ids: list[str],
-    ) -> list[dict[str, Any]]:
-        """Look up data points by their IDs."""
+        *,
+        include_vector: bool = False,
+    ) -> list[ScoredResult]:
+        """Look up data points by their IDs; ``include_vector`` adds the stored
+        embedding to each payload under ``"vector"``."""
         if not data_point_ids:
             return []
 
@@ -363,7 +367,31 @@ class OpenGaussAdapter(VectorDBInterface):
                 f"SELECT id, text, metadata, vector FROM {collection_name} WHERE id = ANY(%s);",
                 (data_point_ids,),
             )
-            return [dict(row) for row in cursor.fetchall()]
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results = []
+            for row in cursor.fetchall():
+                row = dict(row)
+                payload = {
+                    "id": str(row["id"]),
+                    "text": row.get("text"),
+                    "metadata": row.get("metadata"),
+                }
+                if include_vector:
+                    vector = row.get("vector")
+                    if isinstance(vector, str):
+                        # DataVec returns the column as text: "[0.1,0.2,...]".
+                        vector = json.loads(vector)
+                    payload["vector"] = (
+                        [float(value) for value in vector] if vector is not None else None
+                    )
+                results.append(
+                    ScoredResult(
+                        id=parse_id(str(row["id"])),
+                        payload=payload,
+                        score=0,
+                    )
+                )
+            return results
         except Exception as e:
             logger.error(f"Failed to retrieve data points ({collection_name}): {e}")
             raise

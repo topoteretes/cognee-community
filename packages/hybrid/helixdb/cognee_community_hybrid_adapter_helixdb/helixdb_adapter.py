@@ -322,6 +322,8 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         nodes: list[Node] | list[DataPoint],
         source_ref_key: str | None = None,
         pipeline_run_id: str | None = None,
+        *,
+        replace: bool = False,
     ) -> None:
         for node in nodes:
             if isinstance(node, tuple) and len(node) == 2:
@@ -674,10 +676,13 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         return nodes, edges
 
     async def get_filtered_graph_data(
-        self, attribute_filters: list[dict[str, list[str | int]]]
+        self,
+        attribute_filters: list[dict[str, list[str | int]]],
+        *,
+        include_edges: bool = True,
     ) -> tuple[list[Node], list[EdgeData]]:
         all_nodes_raw = await self._run_query("get_all_nodes")
-        all_edges_raw = await self._run_query("get_all_edges")
+        all_edges_raw = await self._run_query("get_all_edges") if include_edges else None
 
         filtered_node_ids: set[str] = set()
         filtered_nodes: list[Node] = []
@@ -943,7 +948,9 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
         )
         return list(results)
 
-    async def retrieve(self, collection_name: str, data_point_ids: list[UUID]) -> list:
+    async def retrieve(
+        self, collection_name: str, data_point_ids: list[UUID], *, include_vector: bool = False
+    ) -> list:
         results: list[Any] = []
         for dp_id in data_point_ids:
             node = await self.get_node(str(dp_id))
@@ -956,7 +963,20 @@ class HelixDBAdapter(VectorDBInterface, GraphDBInterface):
             if collection_name and node_type:
                 if not collection_name.startswith(f"{node_type}_"):
                     continue
-            results.append(node)
+            if include_vector:
+                # The embedding of ``<Type>_<field>`` is ``<field>_vector`` on the node.
+                _, _, attribute_name = collection_name.partition("_")
+                vector = node.get(f"{attribute_name}_vector")
+                node = {
+                    **node,
+                    "vector": [float(value) for value in vector]
+                    if isinstance(vector, (list, tuple))
+                    else None,
+                }
+            # cognee reads ``row.id`` / ``row.payload`` off retrieve() results.
+            results.append(
+                ScoredResult(id=parse_id(str(node.get("id", dp_id))), payload=node, score=0)
+            )
         return results
 
     async def delete_data_points(self, collection_name: str, data_point_ids: list[UUID]) -> None:

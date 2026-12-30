@@ -5,7 +5,7 @@ them as a dlt resource for cognee's ingestion pipeline.
 
 Unlike the relational dlt path (SQL/CSV), Notion pages are ingested as *normal
 documents*: the source declares ``cognee_document_source = "notion"``, so
-``resolve_dlt_sources`` tags each row ``external_metadata["source"] = "notion"``
+``resolve_dlt_sources`` tags each row ``system_metadata["source"] = "notion"``
 (not ``"dlt"``). ``is_dlt_sourced`` therefore returns False and each page flows
 through the standard cognify entity-extraction pipeline — the right treatment
 for prose — instead of the deterministic dlt-row schema-context path.
